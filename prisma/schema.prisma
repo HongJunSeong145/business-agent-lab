@@ -1,4 +1,4 @@
-// KGB_Agent 데이터 모델 — docs/DATA_MODEL.md 와 1:1 대응.
+// KGB_Agent 데이터 모델 — docs/project1/DATA_MODEL.md 와 1:1 대응.
 // 필드명은 문서와 같은 snake_case 를 그대로 쓴다.
 // 상태값(enum)은 text + CHECK 제약(마이그레이션 SQL)으로 관리한다 — ADR-006.
 // 부분 고유 인덱스, 생성 컬럼, CHECK 제약은 migrations/*/migration.sql 하단에 수동 추가.

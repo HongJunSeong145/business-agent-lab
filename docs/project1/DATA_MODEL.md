@@ -1,6 +1,6 @@
 # KGB_Agent 데이터 모델 (Phase 0 확정안 — 승인 대기)
 
-> 근거: 지시서 PART 4. 지시서 정의에서 **추가·변경한 부분은 🆕 / ✏️ 로 표시**하고 `docs/DECISIONS.md`의 ADR 번호를 단다.
+> 근거: 지시서 PART 4. 지시서 정의에서 **추가·변경한 부분은 🆕 / ✏️ 로 표시**하고 `docs/project1/DECISIONS.md`의 ADR 번호를 단다.
 > 표기: FK 삭제 정책 R=RESTRICT, C=CASCADE, N=SET NULL.
 
 ---

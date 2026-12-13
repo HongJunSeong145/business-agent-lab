@@ -1,5 +1,5 @@
 /**
- * 백업·복원 (docs/OPERATIONS.md)
+ * 백업·복원 (docs/project1/OPERATIONS.md)
  *   pnpm backup:export [파일]              — 현재 DATABASE_URL 전체를 JSON 으로
  *   pnpm backup:restore <파일> -- --yes    — 대상 DB 를 비우고 백업으로 되돌림(마이그레이션 먼저 적용)
  * 운영(production) 복원은 --i-know-this-is-production 까지 붙여야 실행된다.

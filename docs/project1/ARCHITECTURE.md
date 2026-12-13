@@ -1,7 +1,7 @@
 # KGB_Agent 아키텍처 (Phase 0 확정안 — 승인 대기)
 
-> 상위 지시서: `docs/KGB_Agent_MasterPrompt.md` (이하 "지시서").
-> 이 문서는 지시서 PART 3·6·10을 현재 저장소 환경에 맞춰 구체화한 것이다. 설계 결정의 근거는 `docs/DECISIONS.md`(ADR 번호로 참조), 테이블 정의는 `docs/DATA_MODEL.md`.
+> 상위 지시서: `docs/project1/KGB_Agent_MasterPrompt.md` (이하 "지시서").
+> 이 문서는 지시서 PART 3·6·10을 현재 저장소 환경에 맞춰 구체화한 것이다. 설계 결정의 근거는 `docs/project1/DECISIONS.md`(ADR 번호로 참조), 테이블 정의는 `docs/project1/DATA_MODEL.md`.
 > 상태: **v1.0 — Phase 0 사용자 결정 반영(2026-10-31)**
 
 ---
@@ -275,7 +275,7 @@ sequenceDiagram
 | 개인정보 | 로그·AI 프롬프트·커밋 금지, `activity_logs.diff` 마스킹(전화·이메일·학번 필드) |
 | 보안 헤더 | CSP, X-Frame-Options DENY(목업 iframe 경로 제외), HSTS(staging/prod), Referrer-Policy |
 | 감사 로그 | 승인·완료·삭제·권한·설정 변경 전부 `activity_logs` |
-| 백업 | Railway 관리형 백업 또는 `pg_dump` 일 1회 → 버킷, 7일 보존, 복원 리허설(`docs/OPERATIONS.md`) |
+| 백업 | Railway 관리형 백업 또는 `pg_dump` 일 1회 → 버킷, 7일 보존, 복원 리허설(`docs/project1/OPERATIONS.md`) |
 
 ---
 
@@ -298,4 +298,4 @@ sequenceDiagram
 - 통합: 서비스 함수 + 테스트 DB, AI는 mock 픽스처. 승인 트랜잭션·dedupe·순환 검사·blocked 해제.
 - E2E: Playwright로 T1~T26 핵심 흐름(로그인 → 업로드 → 검토 → 국서 공간 → 업로드 → 완료).
 - AI 품질: 샘플 회의록 3종을 실제 모델로 실행 → `tests/ai-eval/<날짜>/` 리포트(사람 확인용 체크리스트).
-- 각 Phase 종료 시 `docs/PROGRESS.md`에 테스트 결과 기록.
+- 각 Phase 종료 시 `docs/project1/PROGRESS.md`에 테스트 결과 기록.

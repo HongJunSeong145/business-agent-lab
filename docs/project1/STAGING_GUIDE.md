@@ -5,7 +5,7 @@
 
 ## 1. 접속
 
-- 주소: Render 대시보드 → `kgb-agent` 위쪽에 보이는 `https://kgb-agent-xxxx.onrender.com` (설치 방법은 `docs/DEPLOY.md`)
+- 주소: Render 대시보드 → `kgb-agent` 위쪽에 보이는 `https://kgb-agent-xxxx.onrender.com` (설치 방법은 `docs/project1/DEPLOY.md`)
 - 오래 안 쓰면 잠들어 있어 첫 접속에 30초~1분 걸릴 수 있습니다.
 
 ## 2. 테스트 계정
