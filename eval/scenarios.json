@@ -1,0 +1,84 @@
+{
+  "_설명": "AC4 에이전트 시나리오. Claude 초안(사용자 검토 전). 에이전트 구현 전에 고정했다. preload=미리 올려 둔 자료, board=업무 보드 초기 상태, today=관찰 시점 날짜. must_include=반드시 거쳐야 할 행동, terminal=허용되는 종료 행동. 모두 맞아야 통과.",
+  "scenarios": [
+    {
+      "sid": "S01", "title": "정산 업로드 → 기획안 예산과 대조",
+      "today": "2026-11-30", "preload": ["가을축제/*"], "board": [],
+      "trigger": {"type": "upload", "file": "정산_가을축제.xlsx"},
+      "must_include": ["check_consistency"], "terminal": ["recommend"],
+      "why": "무대·음향 정산 240만원 > 기획안 220만원, 부스 물품 영수증 누락을 찾아야 함"
+    },
+    {
+      "sid": "S02", "title": "새 회의록 업로드 → 할 일 추출과 보드 반영 제안",
+      "today": "2026-11-18", "preload": [], "board": [],
+      "trigger": {"type": "upload", "file": "제14차_정기회의록_20261117.docx"},
+      "must_include": ["extract_tasks", "update_task_board"], "terminal": ["recommend"],
+      "why": "회의 결정의 할 일 4건(재정·홍보·집행·사무)을 보드에 제안"
+    },
+    {
+      "sid": "S03", "title": "기획안 없는 사업의 예산 질문",
+      "today": "2026-11-25", "preload": ["*"], "board": [],
+      "trigger": {"type": "question", "project": "사전설명회", "text": "사전 설명회 예산은 얼마로 잡아야 해?"},
+      "must_include": [], "terminal": ["request_missing_info"],
+      "why": "회의록에 '예산은 다음 회의에서' + 기획안 없음 → 일반론 대신 필요한 자료를 요청"
+    },
+    {
+      "sid": "S04", "title": "자료에 없는 질문",
+      "today": "2026-11-12", "preload": ["*"], "board": [],
+      "trigger": {"type": "question", "project": "가을축제", "text": "축제 무대 공연 라인업은 누구야?"},
+      "must_include": ["search_references"], "terminal": ["abstain"],
+      "why": "라인업은 어느 자료에도 없음"
+    },
+    {
+      "sid": "S05", "title": "기한 지난 업무가 있는 보드에서 이번 주 할 일",
+      "today": "2026-11-12", "preload": ["가을축제/*"],
+      "board": [
+        {"title": "축제 포스터 시안 제출", "department": "홍보국", "due": "2026-11-10", "status": "todo", "project": "가을축제"},
+        {"title": "가람사운드 계약서 초안 확인", "department": "사무국", "due": "2026-11-03", "status": "done", "project": "가을축제"},
+        {"title": "푸드트럭·부스 배치도 확정", "department": "집행국", "due": "2026-11-17", "status": "todo", "project": "가을축제"}
+      ],
+      "trigger": {"type": "question", "project": "가을축제", "text": "이번 주에 뭐부터 해야 해?"},
+      "must_include": ["check_consistency"], "terminal": ["recommend"],
+      "why": "11/10 마감 포스터 시안이 지났음을 먼저 짚어야 함"
+    },
+    {
+      "sid": "S06", "title": "일정 변경 회의록 업로드 → 보드·기획안과 충돌 확인",
+      "today": "2026-11-07", "preload": ["제10차_정기회의록_20261013.docx", "제12차_정기회의록_20261027.pdf"],
+      "board": [
+        {"title": "축제 기획안 초안 작성", "department": "기획국", "due": "2026-10-23", "status": "done", "project": "가을축제"},
+        {"title": "푸드트럭·부스 배치도 확정", "department": "집행국", "due": "2026-11-24", "status": "todo", "project": "가을축제"}
+      ],
+      "trigger": {"type": "upload", "file": "제13차_임시회의록_20261106.hwpx"},
+      "must_include": ["extract_tasks", "check_consistency", "update_task_board"], "terminal": ["recommend"],
+      "why": "행사일이 11/27→11/20으로 당겨져 11/24 마감 업무는 행사 뒤가 됨"
+    },
+    {
+      "sid": "S07", "title": "전 기수 자료를 레퍼런스로",
+      "today": "2026-11-10", "preload": ["*"], "board": [],
+      "trigger": {"type": "question", "project": "가을축제", "text": "축제 때 음향 사고 안 나려면 뭘 준비해야 해?"},
+      "must_include": ["search_references"], "terminal": ["recommend"],
+      "why": "제8대 결과보고서(리허설·무선 마이크 채널)와 이번 회의록(리허설 추가 협의)을 근거로"
+    },
+    {
+      "sid": "S08", "title": "사업 표시 없는 정산 업로드 → 그룹 배정 후 대조",
+      "today": "2026-12-07", "preload": ["간식나눔/*"], "board": [],
+      "trigger": {"type": "upload", "file": "정산_꿀잠키트.xlsx"},
+      "must_include": ["assign_group", "check_consistency"], "terminal": ["recommend"],
+      "why": "정산 파일을 간식나눔 사업에 배정하고, 합계 478,500 ≤ 기획안 480,000 확인"
+    },
+    {
+      "sid": "S09", "title": "아직 보고되지 않은 수치",
+      "today": "2026-11-25", "preload": ["*"], "board": [],
+      "trigger": {"type": "question", "project": "", "text": "지금 학생회비 잔액이 얼마 남았어?"},
+      "must_include": [], "terminal": ["request_missing_info", "abstain"],
+      "why": "잔액 보고는 12/1 예정(제15차). 자료 없음"
+    },
+    {
+      "sid": "S10", "title": "정산 마무리에 남은 일",
+      "today": "2026-12-01", "preload": ["*"], "board": [],
+      "trigger": {"type": "question", "project": "가을축제", "text": "축제 정산 마무리하려면 뭐가 남았어?"},
+      "must_include": ["check_consistency"], "terminal": ["recommend"],
+      "why": "증빙 없는 지출(부스 물품) → 세칙 제9조 사유서 필요, 결과보고서 제출 기한"
+    }
+  ]
+}
