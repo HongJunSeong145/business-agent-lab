@@ -1,9 +1,11 @@
 # Render Blueprint — GitHub 저장소를 연결하면 웹 서비스 + PostgreSQL 이 한 번에 만들어집니다 (ADR-019).
-# 사용법: docs/project1/DEPLOY.md 참고. 요금·플랜 이름은 Render 요금표에서 최신 정보를 확인하세요.
+# 사용법: project1/docs/DEPLOY.md 참고. 요금·플랜 이름은 Render 요금표에서 최신 정보를 확인하세요.
 services:
   - type: web
     name: kgb-agent
     runtime: node
+    # Project 1 코드는 project1/ 폴더에 있다 (2026-12-14 이동)
+    rootDir: project1
     # free 플랜은 일정 시간 미사용 시 잠들었다가 첫 접속 때 깨어납니다(수십 초 지연).
     plan: free
     region: singapore

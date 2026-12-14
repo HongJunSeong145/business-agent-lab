@@ -22,10 +22,10 @@
 
 ### 수행 내용
 1. 환경 분석: 저장소 구조·의존성 파일·`.env*`·Git 상태·런타임(Node 22, pnpm 10, PG16, Docker 데몬 불가, Playwright 설치됨) 확인 → `ARCHITECTURE.md` §1.
-2. 지시서를 `docs/project1/KGB_Agent_MasterPrompt.md`로 저장(원문 그대로).
-3. `docs/project1/ARCHITECTURE.md` 작성 — 구성도, 확정 스택, 디렉터리, 모듈 책임, 핵심 흐름(회의록→승인, 진척도, 재계산, blocked 해제), AI 계층, 보안, 환경.
-4. `docs/project1/DATA_MODEL.md` 작성 — 도메인별 Mermaid ERD 6개, 테이블별 값 도메인·제약, 지시서 대비 추가·변경 표시, settings 키, 무결성 구현 위치.
-5. `docs/project1/DECISIONS.md` 작성 — ADR-001~018, 미결정 사항(Q1~Q11 + 신규 N1~N11).
+2. 지시서를 `docs/KGB_Agent_MasterPrompt.md`로 저장(원문 그대로).
+3. `docs/ARCHITECTURE.md` 작성 — 구성도, 확정 스택, 디렉터리, 모듈 책임, 핵심 흐름(회의록→승인, 진척도, 재계산, blocked 해제), AI 계층, 보안, 환경.
+4. `docs/DATA_MODEL.md` 작성 — 도메인별 Mermaid ERD 6개, 테이블별 값 도메인·제약, 지시서 대비 추가·변경 표시, settings 키, 무결성 구현 위치.
+5. `docs/DECISIONS.md` 작성 — ADR-001~018, 미결정 사항(Q1~Q11 + 신규 N1~N11).
 6. 사전 검증(코드 아님, 계산만):
    - 색 대비: 지시서 9-1·9-2 전 조합 WCAG 계산 → 경고 글자색 1건 미달, 진척도 막대 채움/남은 부분 비텍스트 대비 3개 국서 저대비 (ADR-015).
    - T5 일정: 수작업 역산으로 합격 조건 3개 충족 확인, 상류 업무 infeasible 경고 발생 예상 (ADR-014).
@@ -60,7 +60,7 @@
 - 설정: 회원·초대 관리, 내 계정(비밀번호 변경)
 - 시드(재실행 가능): 기본 구조(학생회·기수·국서 5·설정 파라미터·연락망 기본 열 8·예결산 분기 4) + 초기 관리자 + 데모 데이터(`is_demo`, 화면에 "데모 데이터" 표시, 가상 인물만)
 - AI 공급자 추상화: `mock`/`none` (staging·production에서 `mock`이면 서버 시작 거부 — 확인함)
-- 배포: `render.yaml`(Render Blueprint: web + PostgreSQL), `.env.example`, `docker-compose.yml`, `docs/project1/DEPLOY.md`
+- 배포: `render.yaml`(Render Blueprint: web + PostgreSQL), `.env.example`, `docker-compose.yml`, `docs/DEPLOY.md`
 - 아직 없는 기능은 "Phase N 예정"으로 명시한 비활성 표시(클릭해도 반응 없는 버튼 없음)
 
 ### 실행한 테스트와 결과
@@ -425,7 +425,7 @@
 - **보안**: CSP(frame-ancestors none·object-src none·base-uri·form-action), HSTS 추가. **PDF 미리보기가 X-Frame-Options DENY 에 막히던 문제 수정**(파일 응답만 SAMEORIGIN, PDF는 브라우저 내장 뷰어를 위해 sandbox 제외)
 - **백업·복원**: 관리자 화면 "전체 백업 내려받기"(JSON, 업로드 파일 포함), `pnpm backup:export` / `pnpm backup:restore`(외래키 순서·한 트랜잭션·운영은 추가 확인), **리허설 성공**(42개 표 행 수·내용·파일 바이트 일치)
 - **운영 도구**: `pnpm staging:reset`(운영 거부), `pnpm demo:remove`(운영 전환용)
-- **문서**: `docs/project1/DEPLOY.md`(처음 하는 분용 단계별 Render 가이드·AI 키 넣기·문제 해결), `docs/project1/STAGING_GUIDE.md`(접속·테스트 계정·T1~T26 시나리오 체크리스트·초기화), `docs/project1/OPERATIONS.md`(구성·백업/복원·키 교체·장애 대응·운영 전환 체크리스트·보안 점검 결과)
+- **문서**: `docs/DEPLOY.md`(처음 하는 분용 단계별 Render 가이드·AI 키 넣기·문제 해결), `docs/STAGING_GUIDE.md`(접속·테스트 계정·T1~T26 시나리오 체크리스트·초기화), `docs/OPERATIONS.md`(구성·백업/복원·키 교체·장애 대응·운영 전환 체크리스트·보안 점검 결과)
 
 ### 실행한 점검
 | 점검 | 결과 |
@@ -457,7 +457,7 @@
 |---|---|
 | E2E 전부 통과 | ✅ 59/59 |
 | 운영 데이터와 분리 | ✅ 스테이징 전용 DB·`APP_ENV=staging`(노란 띠, 운영 초기화 거부), 키는 환경변수에만 |
-| 외부 브라우저에서 임시 URL 접속·로그인·핵심 흐름 | ✅ 사용자가 Render Blueprint 로 배포(브랜치 `claude/great-cray-kgz7nw`) → 외부 주소 접속·관리자 로그인 성공(2026-10-31). 핵심 흐름은 `docs/project1/STAGING_GUIDE.md` 체크리스트로 사용자 확인 중 |
+| 외부 브라우저에서 임시 URL 접속·로그인·핵심 흐름 | ✅ 사용자가 Render Blueprint 로 배포(브랜치 `claude/great-cray-kgz7nw`) → 외부 주소 접속·관리자 로그인 성공(2026-10-31). 핵심 흐름은 `docs/STAGING_GUIDE.md` 체크리스트로 사용자 확인 중 |
 
 ---
 

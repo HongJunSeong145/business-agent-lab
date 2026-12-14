@@ -1,5 +1,5 @@
 /**
- * 데모 데이터 제거 (운영 전환 체크리스트, docs/project1/OPERATIONS.md): is_demo 로 표시된 사업·회의록·인적사항·연락처·데모 계정을 지운다.
+ * 데모 데이터 제거 (운영 전환 체크리스트, docs/OPERATIONS.md): is_demo 로 표시된 사업·회의록·인적사항·연락처·데모 계정을 지운다.
  *   pnpm demo:remove -- --yes
  */
 import { config } from "dotenv";

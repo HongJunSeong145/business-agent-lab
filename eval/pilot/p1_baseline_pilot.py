@@ -10,7 +10,7 @@ Project 1 기준선 파일럿 측정 (1단계 진단용, 표준 라이브러리�
     - P1-검색: lib/services/search.ts 의 전역 검색(질의 문자열 전체의 부분 일치, ILIKE)
     - 참고용 : 글자 2-gram BM25 (최종 방식이 아님, 개선 여지를 가늠하기 위한 단순 비교군)
 입력:
-    저장소에 이미 있는 가상 자료 6개(tests/ai-eval/samples/*.txt, a6-samples/plan-draft.txt,
+    저장소에 이미 있는 가상 자료 6개(project1/tests/ai-eval/samples/*.txt, a6-samples/plan-draft.txt,
     tests/fixtures/minutes/minutes.txt)와 이 파일 안의 질의·정답 라벨 10개
 출력:
     표준 출력으로 질의별 결과와 Recall@10 / nDCG@10 / MRR / 포함률 평균 (마크다운 표)
@@ -53,7 +53,7 @@ def paragraphs(text: str) -> list[str]:
 
 CHUNKS: list[dict] = []  # {"key": "M12:11", "doc": "M12", "n": 11, "text": ...}
 for d in DOCS:
-    for i, t in enumerate(paragraphs((ROOT / d["path"]).read_text(encoding="utf-8")), start=1):
+    for i, t in enumerate(paragraphs((ROOT / "project1" / d["path"]).read_text(encoding="utf-8")), start=1):
         CHUNKS.append({"key": f"{d['id']}:{i}", "doc": d["id"], "n": i, "text": t})
 
 # 질의: 사용자가 보고 있는 사업(context_project)과 정답 문단(gold).

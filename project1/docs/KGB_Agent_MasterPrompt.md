@@ -1,11 +1,11 @@
 # KGB_Agent — Claude Code 마스터 개발 지시서 (v1.0)
 
 > **사용 방법**
-> 1. 이 파일을 프로젝트 루트의 `docs/project1/KGB_Agent_MasterPrompt.md`로 저장합니다.
+> 1. 이 파일을 프로젝트 루트의 `docs/KGB_Agent_MasterPrompt.md`로 저장합니다.
 > 2. Claude Code에 아래 "착수 메시지"를 입력합니다.
 >
 > ```
-> docs/project1/KGB_Agent_MasterPrompt.md 를 처음부터 끝까지 정독하라.
+> docs/KGB_Agent_MasterPrompt.md 를 처음부터 끝까지 정독하라.
 > 이 문서는 KGB_Agent 프로젝트의 최상위 지시서이며, 다른 어떤 지시보다 우선한다(단, 내가 채팅으로 직접 내린 지시는 이 문서보다 우선한다).
 > 문서의 "PART 0. 작업 수칙"을 따르고, "PART 12. 단계별 구현 계획"의 Phase 0부터 시작하라.
 > Phase 0이 끝나면 코드 작성 전에 반드시 멈추고 나에게 보고하라.
@@ -41,7 +41,7 @@
 ### 0-1. 착수 전 분석
 1. 현재 작업 디렉터리의 파일 구조, `package.json`/`pyproject.toml` 등 의존성 파일, 설치된 패키지, `.env*` 파일의 **키 이름**(값은 출력 금지), Git 상태를 먼저 확인한다.
 2. 기존 코드가 있으면 그 기술 스택과 구조를 우선 활용한다. PART 3의 권장 스택은 **빈 디렉터리이거나 기존 스택이 요구사항을 감당할 수 없을 때**의 기본값이다.
-3. 기존 스택과 권장 스택이 다를 경우, 전면 재작성하지 말고 차이점·영향·대안을 `docs/project1/DECISIONS.md`에 기록한 뒤 사용자에게 보고한다.
+3. 기존 스택과 권장 스택이 다를 경우, 전면 재작성하지 말고 차이점·영향·대안을 `docs/DECISIONS.md`에 기록한 뒤 사용자에게 보고한다.
 
 ### 0-2. 파일 보호
 4. 기존 파일·코드·데이터를 사용자 승인 없이 삭제하거나 덮어쓰지 않는다. 대체가 필요하면 새 파일을 만들고, 기존 파일 정리는 보고 후 승인받아 수행한다.
@@ -66,10 +66,10 @@
 
 ### 0-6. 기록과 보고
 12. 다음 문서를 유지·갱신한다.
-    - `docs/project1/ARCHITECTURE.md` — 아키텍처 확정본
-    - `docs/project1/DATA_MODEL.md` — ERD 및 테이블 정의
-    - `docs/project1/DECISIONS.md` — 설계 결정과 근거(ADR 형식: 배경/결정/대안/결과)
-    - `docs/project1/PROGRESS.md` — Phase별 진행 상황, 완료 기준 충족 여부, 테스트 결과
+    - `docs/ARCHITECTURE.md` — 아키텍처 확정본
+    - `docs/DATA_MODEL.md` — ERD 및 테이블 정의
+    - `docs/DECISIONS.md` — 설계 결정과 근거(ADR 형식: 배경/결정/대안/결과)
+    - `docs/PROGRESS.md` — Phase별 진행 상황, 완료 기준 충족 여부, 테스트 결과
 13. 각 Phase 종료 시 멈추고 다음 형식으로 보고한다.
     - 구현한 기능 / 변경·생성한 파일 / 실행한 테스트와 결과 / 완료 기준 충족 여부(항목별 ✅·❌) / 알려진 문제 / 다음 Phase 착수에 필요한 사용자 결정
 14. 사용자가 "연속 진행"을 명시하면 Phase 사이에 멈추지 않아도 되나, PART 14의 미결정 사항에 닿거나 중대한 설계 변경이 필요한 경우에는 반드시 멈춘다.
@@ -761,7 +761,7 @@ cron 09:00 KST → job:monitor (A7)
 - 파일 업로드: 최대 50MB(설정), 확장자+MIME 매직바이트 검사, 실행 파일 거부, 저장 시 무작위 키, 비공개 버킷 + 만료 서명 URL(10분), 이미지 메타데이터(EXIF 위치) 제거.
 - 개인정보: 인적사항·연락처는 로그·AI 프롬프트에 넣지 않는다(A5가 연락처가 필요하면 회사 공개 정보만 웹에서). activity_logs의 개인정보 필드는 마스킹.
 - 감사 로그: 승인·완료·삭제·권한 변경·설정 변경 전부 기록.
-- 백업: 스테이징·운영 DB 일 1회 자동 백업, 7일 보존, 복원 절차를 `docs/project1/OPERATIONS.md`에 기록하고 1회 리허설.
+- 백업: 스테이징·운영 DB 일 1회 자동 백업, 7일 보존, 복원 절차를 `docs/OPERATIONS.md`에 기록하고 1회 리허설.
 - 보안 헤더: CSP, X-Frame-Options(목업 iframe 제외), HSTS.
 
 ---
@@ -813,7 +813,7 @@ cron 09:00 KST → job:monitor (A7)
 
 ### Phase 0 — 환경 분석 및 설계 확정 (코드 작성 금지)
 - 목표: 기존 환경 파악, 설계 문서 확정.
-- 작업: 디렉터리·스택 분석, PART 2~10을 현재 환경에 맞춰 `docs/project1/ARCHITECTURE.md`, `docs/project1/DATA_MODEL.md`(ERD: Mermaid), `docs/project1/DECISIONS.md` 작성. PART 14 미결정 사항 목록 정리.
+- 작업: 디렉터리·스택 분석, PART 2~10을 현재 환경에 맞춰 `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`(ERD: Mermaid), `docs/DECISIONS.md` 작성. PART 14 미결정 사항 목록 정리.
 - 완료 기준: 세 문서 존재, 스택 확정(또는 대안 제시), 사용자 승인.
 - **반드시 멈추고 승인 대기.**
 
@@ -854,7 +854,7 @@ cron 09:00 KST → job:monitor (A7)
 - 완료 기준: T8, T9, T20 재검증, 모니터링 작업 수동 실행으로 알림 생성 확인.
 
 ### Phase 10 — 스테이징 배포·보안 점검·전체 E2E
-- 기능: PART 13 배포, 보안 헤더·업로드 제한·로그인 제한 점검, 백업 리허설, 전체 E2E(T1~T26), `docs/project1/OPERATIONS.md`, 사용자 테스트 가이드(`docs/project1/STAGING_GUIDE.md`: 접속 방법, 테스트 계정, 시나리오 체크리스트).
+- 기능: PART 13 배포, 보안 헤더·업로드 제한·로그인 제한 점검, 백업 리허설, 전체 E2E(T1~T26), `docs/OPERATIONS.md`, 사용자 테스트 가이드(`docs/STAGING_GUIDE.md`: 접속 방법, 테스트 계정, 시나리오 체크리스트).
 - 완료 기준: 외부 브라우저에서 임시 URL 접속·로그인·핵심 흐름 성공, E2E 전부 통과, 운영 데이터와 분리 확인.
 
 ---
@@ -868,9 +868,9 @@ cron 09:00 KST → job:monitor (A7)
   - DB·버킷·AI 키·도메인 모두 운영과 별도. 스테이징 화면 상단에 노란 띠 "테스트 환경 — 실제 데이터 입력 금지".
   - 스테이징 데이터는 언제든 초기화 가능(`npm run staging:reset` — 확인 프롬프트 포함, 운영 환경에서는 실행 거부).
   - 시드: 데모 기수·회원·사업 2개·회의록 샘플 2개(가상 인물·가상 연락처만 사용, 실제 학생 정보 금지).
-- 접근 제어: 로그인 필수 + 테스트 계정은 `docs/project1/STAGING_GUIDE.md`에만(저장소에 비밀번호 커밋 금지, 배포 플랫폼 환경변수로 초기 관리자 생성).
+- 접근 제어: 로그인 필수 + 테스트 계정은 `docs/STAGING_GUIDE.md`에만(저장소에 비밀번호 커밋 금지, 배포 플랫폼 환경변수로 초기 관리자 생성).
 - 비용 관리: 스테이징 AI 일일 예산 상한, 업로드 용량 상한.
-- 운영 전환 체크리스트를 `docs/project1/OPERATIONS.md`에 작성(도메인, 운영 DB, 백업, 키 교체, 데모 데이터 제거).
+- 운영 전환 체크리스트를 `docs/OPERATIONS.md`에 작성(도메인, 운영 DB, 백업, 키 교체, 데모 데이터 제거).
 
 ---
 
