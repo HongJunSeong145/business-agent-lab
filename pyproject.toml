@@ -14,6 +14,7 @@ dependencies = [
   "openpyxl>=3.1",
   "kiwipiepy>=0.18",
   "numpy>=1.26",
+  "anthropic>=2.0",   # LLM 정책(선택): 키가 없으면 규칙 정책으로 동작
 ]
 
 [project.optional-dependencies]

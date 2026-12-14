@@ -1,0 +1,248 @@
+"""
+에이전트 도구 8개와 그 정의(Anthropic tool calling 형식)
+
+하는 일: 정책(규칙 또는 LLM)이 고른 행동을 실제로 실행하고, 결과를 RunState 에 남긴다.
+    - 관찰을 늘리는 도구: search_references, extract_tasks, assign_group, check_consistency
+    - 제안만 하는 도구: update_task_board (보드는 사용자가 승인해야 바뀐다)
+    - 끝내는 도구: recommend, request_missing_info, abstain
+입력: Workspace, RunState, 도구 이름과 인자
+출력: ToolResult(요약 한 줄, LLM 에 돌려줄 데이터)
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from kgb.groups import COMMON
+
+from .checks import Finding, check_project
+from .evidence import TOP_K, Evidence, Sufficiency, best_line, judge, lines_of, quote_in_chunk, score_hits
+from .workspace import Task, Workspace
+
+TERMINAL = ("recommend", "request_missing_info", "abstain")
+
+
+@dataclass
+class RunState:
+    trigger: dict
+    steps: list[dict] = field(default_factory=list)
+    seen: dict[str, str] = field(default_factory=dict)          # 에이전트가 본 근거: 조각 id → 대표 인용
+    sufficiency: Sufficiency | None = None
+    findings: list[Finding] = field(default_factory=list)
+    extracted: list[Task] = field(default_factory=list)
+    proposals: list[dict] = field(default_factory=list)
+    final: dict | None = None
+
+    @property
+    def actions(self) -> list[str]:
+        return [s["action"] for s in self.steps if s["status"] == "ok"]
+
+    @property
+    def grounded(self) -> bool:
+        """recommend 를 허용할 근거가 있는가: 검색 근거가 충분하거나, 점검에서 근거 있는 지적이 나왔거나, 근거 있는 보드 제안이 있음"""
+        return bool((self.sufficiency and self.sufficiency.ok) or self.findings or self.proposals)
+
+
+@dataclass
+class ToolResult:
+    summary: str
+    data: dict
+
+
+def _remember(state: RunState, chunk_id: str, quote: str) -> None:
+    state.seen.setdefault(chunk_id, quote)
+
+
+# ── 관찰을 늘리는 도구 ────────────────────────────────────────────────────────
+def search_references(ws: Workspace, state: RunState, query: str, project: str = "") -> ToolResult:
+    r = ws.retriever
+    hits = r.search(query, project=project or None, k=TOP_K)
+    ev: list[Evidence] = score_hits(r.index, query, hits)
+    suff = judge(query, ev)
+    # 같은 질문을 다시 찾아도 이전의 '충분' 판정을 지우지 않는다
+    if not (state.sufficiency and state.sufficiency.ok) or suff.ok:
+        state.sufficiency = suff
+    for e in ev:
+        _remember(state, e.chunk.chunk_id, e.quote)
+    data = {"sufficient": suff.ok, "judgement": suff.reason, "missing_terms": suff.missing_terms,
+            "evidence": [e.card() for e in ev],
+            "undecided_or_pending": [e.card() for e in suff.pending]}
+    return ToolResult(f"근거 {len(ev)}건, {'충분' if suff.ok else '부족'}: {suff.reason}", data)
+
+
+_DEPTS = ("기획국", "재정국", "사무국", "홍보국", "집행국", "회장", "부회장")
+
+
+def extract_tasks(ws: Workspace, state: RunState, filename: str) -> ToolResult:
+    cs = ws.file_chunks(filename)
+    if not cs:
+        return ToolResult(f"'{filename}' 없음", {"error": f"파일 '{filename}'이 작업 공간에 없음", "files": list(ws.files)})
+    tasks: list[Task] = []
+    covered: set[tuple[str, str | None]] = set()
+    for c in cs:
+        if c.part != "업무지시":
+            continue
+        m = re.match(r"\[업무 지시\]\s*([^:]+):\s*(.+?)(?:\s*\(기한[^)]*\)\)?)?$", c.text.strip())
+        if not m:
+            continue
+        dept, what = m.group(1).strip(), m.group(2).strip()
+        due = c.due_dates[0] if c.due_dates else None
+        tasks.append(Task(what, dept, due, "todo", c.project, c.chunk_id))
+        covered.add((dept, due))
+        _remember(state, c.chunk_id, c.text.strip())
+    # 표에 없는 회의 결정('-> 홍보국은 … 까지')도 할 일로
+    for c in cs:
+        if c.part != "결정":
+            continue
+        for ln in lines_of(c.text):
+            s = ln.lstrip("> ")                      # '-> 홍보국은 …' 줄
+            dept = next((d for d in _DEPTS if s.startswith(d)), None)
+            dues = [d for d in c.due_dates if _mentions_date(ln, d)]
+            if dept and dues and (dept, dues[0]) not in covered and "까지" in ln:
+                title = re.sub("^" + dept + r"[은는이가]?\s*", "", s)
+                tasks.append(Task(title, dept, dues[0], "todo", c.project, c.chunk_id))
+                covered.add((dept, dues[0]))
+                _remember(state, c.chunk_id, ln)
+    state.extracted = tasks
+    data = {"filename": filename, "tasks": [{**t.as_dict(), "quote": state.seen.get(t.source, "")} for t in tasks]}
+    return ToolResult(f"할 일 {len(tasks)}건 추출", data)
+
+
+def _mentions_date(line: str, iso: str) -> bool:
+    mo, d = int(iso[5:7]), int(iso[8:10])
+    return bool(re.search(rf"\b{mo}\s*(?:월|\.)\s*{d}\s*일?", line))
+
+
+def assign_group(ws: Workspace, state: RunState, filename: str) -> ToolResult:
+    if filename not in ws.files:
+        return ToolResult(f"'{filename}' 없음", {"error": f"파일 '{filename}'이 작업 공간에 없음", "files": list(ws.files)})
+    a = ws.assign_file(filename)
+    parts = sorted({c.project for c in ws.file_chunks(filename) if c.project})
+    data = {"filename": filename, "project": a.project, "reason": a.reason, "projects_in_file": parts}
+    return ToolResult(f"'{filename}' → {a.project} ({a.reason})", data)
+
+
+def check_consistency(ws: Workspace, state: RunState, project: str) -> ToolResult:
+    if not project or project == COMMON:
+        return ToolResult("사업 미지정", {"error": "점검할 사업 이름이 필요함", "projects": list(ws.projects)})
+    found = check_project(ws.chunks, ws.board, project, ws.today, ws.retriever.index)
+    for f in found:
+        for cid, q in f.evidence:
+            _remember(state, cid, q)
+    state.findings = state.findings + [f for f in found if f not in state.findings]
+    unassigned = [n for n, f in ws.files.items() if f.project is None]
+    warn = sum(f.severity == "warn" for f in found)
+    data = {"project": project, "today": ws.today.isoformat(), "findings": [f.as_dict() for f in found],
+            "unassigned_files": unassigned}
+    return ToolResult(f"{project}: 지적 {warn}건, 참고 {len(found) - warn}건", data)
+
+
+# ── 제안 ─────────────────────────────────────────────────────────────────────
+def update_task_board(ws: Workspace, state: RunState, changes: list[dict]) -> ToolResult:
+    """보드 변경 '제안'을 만든다. 보드 자체는 바꾸지 않는다 (사용자 승인 후 적용: web 의 승인 API)"""
+    made, rejected = [], []
+    for ch in changes:
+        op = ch.get("op")
+        if op == "add":
+            src = ch.get("source_chunk_id", "")
+            if src not in state.seen:
+                rejected.append({**ch, "why": "출처 조각이 이번 작업에서 확인한 근거가 아님"})
+                continue
+        elif op == "update":
+            if not ws.task(ch.get("task_id", "")):
+                rejected.append({**ch, "why": "보드에 없는 업무"})
+                continue
+        else:
+            rejected.append({**ch, "why": "op 는 add 또는 update"})
+            continue
+        p = {**ch, "status": "pending_approval"}
+        made.append(p)
+    state.proposals = state.proposals + made
+    ws.proposals.extend(made)
+    return ToolResult(f"보드 변경 제안 {len(made)}건 (승인 대기)" + (f", 거절 {len(rejected)}건" if rejected else ""),
+                      {"proposed": made, "rejected": rejected, "note": "보드는 사용자가 승인해야 바뀝니다"})
+
+
+# ── 끝내는 도구 ───────────────────────────────────────────────────────────────
+def evidence_card(ws: Workspace, chunk_id: str, quote: str) -> dict:
+    if chunk_id.startswith("board:"):
+        t = ws.task(chunk_id[6:])
+        return {"chunk_id": chunk_id, "file": "업무 보드", "location": t.title if t else chunk_id, "quote": quote, "project": t.project if t else None}
+    c = ws.chunk(chunk_id)
+    return {"chunk_id": chunk_id, "file": c.filename, "location": c.location_label(), "quote": quote,
+            "project": c.project, "block_ids": c.block_ids, "page": c.page}
+
+
+def verify_quote(ws: Workspace, chunk_id: str, quote: str) -> bool:
+    if chunk_id.startswith("board:"):
+        t = ws.task(chunk_id[6:])
+        return bool(t) and t.title in quote
+    c = ws.chunk(chunk_id)
+    return bool(c) and quote_in_chunk(quote, c)
+
+
+def recommend(ws: Workspace, state: RunState, items: list[dict]) -> ToolResult:
+    out = []
+    for it in items:
+        cards = [evidence_card(ws, e["chunk_id"], e["quote"]) for e in it["evidence"]]
+        out.append({"text": it["text"], "evidence": cards})
+    state.final = {"type": "recommend", "items": out, "proposals": state.proposals}
+    return ToolResult(f"추천 {len(out)}건", {"items": out})
+
+
+def request_missing_info(ws: Workspace, state: RunState, missing: list[str], message: str) -> ToolResult:
+    related = [evidence_card(ws, e.chunk.chunk_id, e.quote) for e in (state.sufficiency.pending if state.sufficiency else [])]
+    state.final = {"type": "request_missing_info", "missing": missing, "message": message, "related": related}
+    return ToolResult(f"자료 요청: {', '.join(missing)}", state.final)
+
+
+def abstain(ws: Workspace, state: RunState, message: str) -> ToolResult:
+    state.final = {"type": "abstain", "message": message}
+    return ToolResult("답하지 않음: " + message, state.final)
+
+
+RUNNERS = {
+    "search_references": lambda ws, st, a: search_references(ws, st, a["query"], a.get("project", "")),
+    "extract_tasks": lambda ws, st, a: extract_tasks(ws, st, a["filename"]),
+    "assign_group": lambda ws, st, a: assign_group(ws, st, a["filename"]),
+    "check_consistency": lambda ws, st, a: check_consistency(ws, st, a["project"]),
+    "update_task_board": lambda ws, st, a: update_task_board(ws, st, a["changes"]),
+    "recommend": lambda ws, st, a: recommend(ws, st, a["items"]),
+    "request_missing_info": lambda ws, st, a: request_missing_info(ws, st, a["missing"], a["message"]),
+    "abstain": lambda ws, st, a: abstain(ws, st, a["message"]),
+}
+
+
+# ── Anthropic tool 정의 (strict: 인자가 스키마와 정확히 맞게) ────────────────────────────
+def _tool(name: str, desc: str, props: dict) -> dict:
+    props = {**props, "reason": {"type": "string", "description": "이 행동을 고른 이유 (관찰에 근거해 한두 문장)"}}
+    return {"name": name, "description": desc, "strict": True,
+            "input_schema": {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}}
+
+
+_EVID = {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["chunk_id", "quote"],
+                                     "properties": {"chunk_id": {"type": "string"},
+                                                    "quote": {"type": "string", "description": "그 조각 원문에서 그대로 옮긴 문장"}}}}
+
+TOOL_DEFS = [
+    _tool("search_references", "올라온 자료에서 근거를 찾는다. 결과에 근거 충분성 판정(sufficient)과 빠진 핵심어가 함께 온다.",
+          {"query": {"type": "string"}, "project": {"type": "string", "description": "사업 이름, 모르면 빈 문자열"}}),
+    _tool("extract_tasks", "회의록 파일에서 부서별 할 일(업무 지시, '~까지' 결정)을 뽑는다.", {"filename": {"type": "string"}}),
+    _tool("assign_group", "사업이 정해지지 않은 파일을 사업 그룹에 배정한다.", {"filename": {"type": "string"}}),
+    _tool("check_consistency", "한 사업의 기획안 예산↔정산, 증빙, 품의 기한, 단운위, 업무 보드 기한, 다가오는 마감을 재정 세칙에 비추어 점검한다.",
+          {"project": {"type": "string"}}),
+    _tool("update_task_board", "업무 보드 변경을 '제안'한다(사용자 승인 후 적용). add 는 extract_tasks 가 준 출처 조각 id 가 필요하다.",
+          {"changes": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                                   "required": ["op", "task_id", "title", "department", "due", "source_chunk_id"],
+                                                   "properties": {"op": {"type": "string", "enum": ["add", "update"]},
+                                                                  "task_id": {"type": "string", "description": "update 일 때 보드 업무 id, add 면 빈 문자열"},
+                                                                  "title": {"type": "string"}, "department": {"type": "string"},
+                                                                  "due": {"type": "string", "description": "YYYY-MM-DD"},
+                                                                  "source_chunk_id": {"type": "string"}}}}}),
+    _tool("recommend", "근거가 충분할 때만: 다음 할 일·답을 항목별로, 각 항목에 근거(조각 id + 원문 인용)를 붙여 낸다. 작업을 끝낸다.",
+          {"items": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["text", "evidence"],
+                                                "properties": {"text": {"type": "string"}, "evidence": _EVID}}}}),
+    _tool("request_missing_info", "자료에 아직 없거나 정해지지 않아 답할 수 없을 때, 무엇이 필요한지 구체적으로 요청한다. 작업을 끝낸다.",
+          {"missing": {"type": "array", "items": {"type": "string"}}, "message": {"type": "string"}}),
+    _tool("abstain", "자료에 근거가 없어 답하지 않는다(일반론으로 채우지 않음). 작업을 끝낸다.", {"message": {"type": "string"}}),
+]
