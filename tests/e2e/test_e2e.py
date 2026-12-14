@@ -9,6 +9,7 @@
 출력: tests/screenshots/*.png (1440·390)
 """
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -40,7 +41,7 @@ def server(tmp_path_factory):
     port = free_port()
     env = dict(os.environ, DATABASE_URL=f"sqlite:///{tmp_path_factory.mktemp('db') / 'e2e.sqlite3'}",
                KGB_TODAY="2026-11-18", KGB_POLICY="rule", KGB_ADMIN_USER=USER, KGB_ADMIN_PASSWORD=PASSWORD,
-               KGB_SECRET_KEY="e2e-only-secret")
+               KGB_SECRET_KEY=secrets.token_hex(16))   # 실행마다 새로 만든 임시 서명 키
     subprocess.run([sys.executable, "-m", "kgb.web.seed", "--demo"], cwd=ROOT, env=env, check=True, capture_output=True)
     proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "kgb.web.app:app", "--port", str(port)],
                             cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -154,13 +155,49 @@ def test_desktop_then_phone(server, browser):
     expect(page.get_by_test_id("recommendation").first).to_contain_text("행사일 11/20보다 늦음")
     expect(page.get_by_test_id("agent-log")).to_contain_text("보드 변경 제안")
     shot(page, "1440_task_help.png")
+    help_url = page.url
     page.goto(task_url)
     expect(page.locator("body")).to_contain_text("기한 2026-11-24")                     # 승인 전: 그대로
-    page.go_back()
+    # 달력: 승인 전 제안은 점선 '제안'으로, 행사일은 회의록·기획안에서 읽어 원문으로 이어짐
+    page.goto(server + "/calendar?m=2026-11")
+    day = lambda d: page.locator(f'td[data-date="{d}"]')                                # noqa: E731
+    expect(day("2026-11-18").locator(".k-proposal")).to_contain_text("배치도")
+    expect(day("2026-11-24").locator(".k-task")).to_contain_text("배치도")
+    expect(day("2026-11-10").locator(".overdue")).to_contain_text("전기")
+    shot(page, "1440_calendar.png")
+    day("2026-11-20").locator(".k-event").click()
+    page.wait_for_url("**/docs/*")
+    expect(page.get_by_test_id("highlight").first).to_be_visible()
+    assert "11월 20일" in " ".join(page.get_by_test_id("highlight").all_inner_texts())   # 조각이 여러 블록이면 여러 개
+    page.goto(help_url)
     page.get_by_test_id("approve").first.click()
     page.goto(task_url)
     expect(page.locator("body")).to_contain_text("기한 2026-11-18")                     # 승인 후: 오늘로 앞당김
     expect(page.get_by_test_id("task-runs")).to_contain_text("업무 전체 도움 요청")
+    page.goto(server + "/calendar?m=2026-11")
+    expect(day("2026-11-18").locator(".k-task")).to_contain_text("배치도")              # 승인 → 보드 업무로
+    expect(day("2026-11-24")).not_to_contain_text("배치도")
+
+    # 인적사항·연락처: 미리 넣은 것 없음 → 사용자가 직접 추가, 전화번호는 눌러야 보임
+    page.goto(server + "/")
+    box = page.get_by_test_id("contacts")
+    expect(box.get_by_test_id("contact-row")).to_have_count(0)
+    box.locator("summary", has_text="연락처 추가").click()
+    form = page.get_by_test_id("contact-add")
+    form.locator("select[name=category]").select_option("외부·제휴업체")
+    form.locator("input[name=name]").fill("가상음향 담당자")
+    form.locator("input[name=role]").fill("무대·음향 대행 (시연용 가상 연락처)")
+    form.locator("input[name=phone]").fill("010-1234-5678")
+    form.locator("input[name=email]").fill("sound@example.com")
+    form.locator("button").click()
+    page.wait_for_url("**/#contacts")
+    row = page.get_by_test_id("contact-row")
+    expect(row).to_contain_text("010-****-5678")
+    expect(row).not_to_contain_text("010-1234-5678")
+    row.locator("button.reveal").click()
+    expect(row.locator('a[href="tel:01012345678"]')).to_have_text("010-1234-5678")
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    page.get_by_test_id("contacts").screenshot(path=SHOTS / "1440_contacts.png")
     ctx.close()
 
     # ── 휴대폰 390, 같은 계정 (AC5) ──
@@ -201,4 +238,18 @@ def test_desktop_then_phone(server, browser):
     expect(m.get_by_test_id("recommendation").first).to_be_visible()
     assert m.evaluate("document.documentElement.scrollWidth") <= 390, "가로 스크롤 생김"
     shot(m, "390_task_help.png", full=False)
+
+    # 휴대폰 달력은 날짜별 목록, 연락처는 데스크톱에서 넣은 것이 그대로
+    m.goto(server + "/calendar?m=2026-11")
+    agenda = m.get_by_test_id("agenda")
+    expect(agenda).to_be_visible()
+    expect(m.get_by_test_id("calendar")).to_be_hidden()
+    expect(agenda).to_contain_text("가을축제")
+    assert m.evaluate("document.documentElement.scrollWidth") <= 390, "가로 스크롤 생김"
+    shot(m, "390_calendar.png", full=False)
+    m.goto(server + "/")
+    m.get_by_test_id("contacts").scroll_into_view_if_needed()
+    expect(m.get_by_test_id("contact-row")).to_contain_text("가상음향 담당자")
+    assert m.evaluate("document.documentElement.scrollWidth") <= 390, "가로 스크롤 생김"
+    shot(m, "390_contacts.png", full=False)
     phone.close()

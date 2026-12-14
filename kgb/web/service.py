@@ -7,11 +7,13 @@
     - 제안 승인/거절을 업무 보드에 반영한다 (보드는 여기서만 바뀐다)
     - 홈 화면 데이터(사업 진행, 이번 주 할 일, 최근 추천, 작업 기록)를 모은다
     - 국서별 업무 공간: 국서의 업무를 (사업, 진행 단계)로 묶고, 업무 화면에 출처 근거와 그 업무의 에이전트 실행을 붙인다
+    - 달력: 한 달 칸에 업무 기한(확정), 승인 대기 제안(제안), 자료에서 읽은 행사일·정산 기한(근거 링크)을 모은다
 입력: SQLAlchemy 세션, 트리거
 출력: AgentRun, 화면용 dict
 """
 from __future__ import annotations
 
+import calendar
 import copy
 import hashlib
 import os
@@ -19,11 +21,12 @@ import tempfile
 from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from kgb.agent.checks import task_source
+from kgb.agent.checks import SETTLE_DAYS, event_dates, rule_line, task_source
 from kgb.agent.loop import run_agent
 from kgb.agent.tools import evidence_card
 from kgb.agent.policy import RulePolicy
@@ -131,11 +134,20 @@ def run_and_save(db: Session, trigger: dict, user: str | None, policy=None) -> A
     return run
 
 
+def proposal_key(x: dict) -> tuple:
+    """같은 내용의 제안인지: 여러 실행(질문·업무 도움)이 같은 기한 조정을 각각 제안할 수 있다"""
+    who = x.get("task_id") if x.get("op") == "update" else (x.get("title"), x.get("department"))
+    return x.get("op"), who, x.get("due")
+
+
 def decide_proposal(db: Session, pid: int, approve: bool, user: str | None) -> Proposal:
     p = db.get(Proposal, pid)
     if p is None or p.status != "pending":
         return p
     p.status, p.decided_by = ("approved" if approve else "rejected"), user
+    for q in db.scalars(select(Proposal).where(Proposal.status == "pending", Proposal.id != p.id)):
+        if proposal_key(q.payload) == proposal_key(p.payload):     # 같은 제안은 함께 처리 (보드에 두 번 들어가지 않게)
+            q.status, q.decided_by = p.status, user
     if approve:
         d = p.payload
         if d["op"] == "add":
@@ -237,3 +249,85 @@ def chunk_blocks(db: Session, doc: Document, chunk_id: str | None) -> tuple[Pars
     parsed, cs = parse_document(doc)
     c = next((x for x in cs if x.chunk_id == chunk_id), None)
     return parsed, (c.block_ids if c else []), c
+
+
+# ── 달력 ──────────────────────────────────────────────────────────────────────
+def _month(m: str | None, t0: date) -> date:
+    try:
+        y, mo = (int(x) for x in (m or "").split("-"))
+        return date(y, mo, 1)
+    except ValueError:
+        return t0.replace(day=1)
+
+
+def _shift(first: date, n: int) -> date:
+    y, mo = divmod(first.year * 12 + first.month - 1 + n, 12)
+    return date(y, mo + 1, 1)
+
+
+def doc_events(db: Session, ws: Workspace | None = None) -> list[dict]:
+    """자료에서 읽은 날짜: 사업별 현재 행사일(가장 늦은 문서의 것)과 세칙 제9조 정산 기한. 모두 근거(조각·원문 인용)를 가진다"""
+    ws = ws or build_workspace(db)
+    rule = rule_line(ws.chunks, "14일 이내", "정산")
+    out = []
+    for key in ws.projects:
+        evs = event_dates(ws.chunks, key, ws.today.year)
+        if not evs:
+            continue
+        d, c, ln = evs[-1]
+        out.append({"date": d, "kind": "event", "title": f"{key} 행사", "project": key,
+                    "evidence": evidence_card(ws, c.chunk_id, ln)})
+        if rule:
+            out.append({"date": d + timedelta(days=SETTLE_DAYS), "kind": "settle", "project": key,
+                        "title": f"{key} 정산서·결과보고서 기한", "note": f"행사 {d:%m/%d} + {SETTLE_DAYS}일 (세칙)",
+                        "evidence": evidence_card(ws, *rule)})
+    return out
+
+
+def calendar_data(db: Session, month: str | None = None, dept: str | None = None) -> dict:
+    """한 달 달력. 업무 = 보드에 들어간 것(확정), 제안 = 승인 전(보드에 없음), 행사·정산 = 자료에서 읽은 날짜.
+    국서를 고르면 업무·제안만 그 국서 것으로 좁힌다 (행사일은 모두에게 필요하므로 그대로)"""
+    t0 = today()
+    first = _month(month, t0)
+    last = _shift(first, 1) - timedelta(days=1)
+    within = lambda d: d and first <= d <= last   # noqa: E731
+    items: list[dict] = []
+    for t in db.scalars(select(TaskRow).order_by(TaskRow.due)):
+        if not t.due or (dept and t.department != dept):
+            continue
+        d = date.fromisoformat(t.due)
+        if within(d):
+            items.append({"date": d, "kind": "task", "title": t.title, "dept": t.department, "project": t.project,
+                          "state": "done" if t.status == "done" else _due_state(t, t0), "href": f"/tasks/{t.id}"})
+    same: dict[tuple, dict] = {}
+    for p in db.scalars(select(Proposal).where(Proposal.status == "pending").order_by(Proposal.id.desc())):
+        x = p.payload
+        if not x.get("due") or (dept and x.get("department") != dept):
+            continue
+        d = date.fromisoformat(x["due"])
+        if not within(d):
+            continue
+        if proposal_key(x) in same:                  # 같은 제안이 여러 실행에서 나왔으면 한 번만, 건수 표시
+            same[proposal_key(x)]["count"] += 1
+            continue
+        label = "새 업무 제안" if x.get("op") == "add" else "기한 변경 제안"
+        same[proposal_key(x)] = it = {"date": d, "kind": "proposal", "title": x.get("title", ""), "dept": x.get("department"),
+                                      "project": x.get("project"), "label": label, "count": 1,
+                                      "href": f"/runs/{p.run_id}#proposals"}
+        items.append(it)
+    docs = {d.filename: d.id for d in db.scalars(select(Document))}
+    for e in doc_events(db):
+        if within(e["date"]):
+            ev = e["evidence"]
+            did = docs.get(ev["file"])
+            e["href"] = f"/docs/{did}?chunk={quote(ev['chunk_id'])}&q={quote(ev['quote'])}#hl" if did else None
+            items.append(e)
+    order = {"event": 0, "settle": 1, "task": 2, "proposal": 3}
+    items.sort(key=lambda i: (i["date"], order[i["kind"]]))
+    by_day: dict[date, list[dict]] = {}
+    for i in items:
+        by_day.setdefault(i["date"], []).append(i)
+    weeks = [[(d if d.month == first.month else None) for d in wk]
+             for wk in calendar.Calendar(firstweekday=0).monthdatescalendar(first.year, first.month)]
+    return {"today": t0, "first": first, "prev": _shift(first, -1), "next": _shift(first, 1), "weeks": weeks,
+            "by_day": by_day, "days": sorted(by_day.items()), "dept": dept, "depts": DEPTS}

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}달력 · KGB_Agent{% endblock %}
+{% macro item(i) -%}
+<a class="ev k-{{ i.kind }} {{ i.state or '' }}" href="{{ i.href or '#' }}" data-testid="cal-item"
+   title="{% if i.kind == 'proposal' %}{{ i.label }}(승인 전) · {% endif %}{% if i.dept %}{{ i.dept }} · {% endif %}{{ i.title }}{% if i.note %} · {{ i.note }}{% endif %}">
+  {%- if i.kind == 'event' %}<b>행사</b> {{ i.project }}
+  {%- elif i.kind == 'settle' %}<b>정산 기한</b> {{ i.project }}
+  {%- elif i.kind == 'proposal' %}<span class="tag">제안{% if i.count > 1 %} ×{{ i.count }}{% endif %}</span> {{ i.title }}
+  {%- else %}{% if i.dept %}<span class="dept">{{ i.dept[:2] }}</span>{% endif %} {{ i.title }}{% endif -%}
+</a>
+{%- endmacro %}
+{% block body %}
+<div class="row between wrap">
+  <h1 class="h1">{{ c.first.year }}년 {{ c.first.month }}월</h1>
+  <div class="row">
+    {% set q = '&dept=' ~ (c.dept | urlencode) if c.dept else '' %}
+    <a class="btn small" href="/calendar?m={{ c.prev.strftime('%Y-%m') }}{{ q }}" data-testid="cal-prev">← {{ c.prev.month }}월</a>
+    <a class="btn small" href="/calendar{{ '?dept=' ~ (c.dept | urlencode) if c.dept }}">오늘</a>
+    <a class="btn small" href="/calendar?m={{ c.next.strftime('%Y-%m') }}{{ q }}" data-testid="cal-next">{{ c.next.month }}월 →</a>
+  </div>
+</div>
+<p class="row wrap small">
+  <a class="pill {{ 'on' if not c.dept }}" href="/calendar?m={{ c.first.strftime('%Y-%m') }}">전체</a>
+  {% for n in c.depts %}<a class="pill {{ 'on' if c.dept == n }}" href="/calendar?m={{ c.first.strftime('%Y-%m') }}&dept={{ n | urlencode }}">{{ n }}</a>{% endfor %}
+</p>
+<p class="legend muted small">
+  <span class="ev k-task">업무 기한</span> 보드에 있는 업무 ·
+  <span class="ev k-proposal"><span class="tag">제안</span></span> 승인 전(보드에 아직 없음) ·
+  <span class="ev k-event"><b>행사</b></span> <span class="ev k-settle"><b>정산 기한</b></span> 자료에서 읽은 날짜(누르면 원문)
+</p>
+
+<table class="cal" data-testid="calendar">
+  <thead><tr>{% for w in ['월','화','수','목','금','토','일'] %}<th>{{ w }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for wk in c.weeks %}<tr>
+    {% for d in wk %}
+    <td class="{{ 'out' if not d }} {{ 'today' if d == c.today }}" {% if d %}data-date="{{ d.isoformat() }}"{% endif %}>
+      {% if d %}<div class="dnum">{{ d.day }}</div>
+      {% for i in c.by_day.get(d, []) %}{{ item(i) }}{% endfor %}{% endif %}
+    </td>
+    {% endfor %}
+  </tr>{% endfor %}
+  </tbody>
+</table>
+
+<ul class="list agenda" data-testid="agenda">
+  {% for d, its in c.days %}
+  <li class="{{ 'today' if d == c.today }}">
+    <span class="due">{{ d.strftime('%m/%d') }} {{ ['월','화','수','목','금','토','일'][d.weekday()] }}</span>
+    <div class="agenda-items">{% for i in its %}{{ item(i) }}{% if i.note %}<span class="muted small">{{ i.note }}</span>{% endif %}{% endfor %}</div>
+  </li>
+  {% else %}<li class="muted">이 달에는 기한·행사가 없습니다.</li>{% endfor %}
+</ul>
+{% endblock %}

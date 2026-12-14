@@ -141,3 +141,87 @@ def test_status_change_redirect_stays_on_site(client):
     assert r.headers["location"] == "/board"
     r = client.post(f"/tasks/{tid}/status", data={"status": "done", "next": f"/tasks/{tid}"}, follow_redirects=False)
     assert r.headers["location"] == f"/tasks/{tid}"
+
+
+def _cell(html, day):
+    m = re.search(rf'data-date="{day}">(.*?)</td>', html, re.S)
+    return m.group(1) if m else ""
+
+
+def test_calendar_shows_board_tasks_proposals_and_dates_read_from_documents(client):
+    login(client)
+    page = client.get("/calendar?m=2026-11").text
+    assert "배치도 확정" in _cell(page, "2026-11-24") and "k-task" in _cell(page, "2026-11-24")
+    assert "overdue" in _cell(page, "2026-11-10")                       # 전기 사용량 확인 기한 지남
+    ev = _cell(page, "2026-11-20")                                       # 행사일은 보드가 아니라 회의록·기획안에서 읽음
+    assert "k-event" in ev and "가을축제" in ev and "/docs/" in ev and "#hl" in ev
+    assert "k-settle" in _cell(client.get("/calendar?m=2026-12").text, "2026-12-04")   # 행사 + 14일 (세칙 제9조)
+    # 에이전트가 기한 변경을 제안하면 '제안'(점선)으로, 승인하면 보드 업무로 옮겨 간다
+    tid = _task_id("푸드트럭·부스 배치도 확정")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    client.post("/ask", data={"text": "이번 주에 뭐부터 해야 해?", "project": "가을축제"})   # 같은 기한 조정을 또 제안
+    page = client.get("/calendar?m=2026-11").text
+    assert _cell(page, "2026-11-18").count("k-proposal") == 1 and "제안 ×2" in _cell(page, "2026-11-18")
+    assert "배치도 확정" in _cell(page, "2026-11-24")
+    from sqlalchemy import select
+    from kgb.web.db import Proposal, SessionLocal
+    with SessionLocal() as db:
+        pid = db.scalar(select(Proposal.id).where(Proposal.status == "pending"))
+    client.post(f"/proposals/{pid}/approve")
+    with SessionLocal() as db:                                          # 같은 제안은 함께 승인 → 남은 대기 없음
+        assert db.scalar(select(Proposal.id).where(Proposal.status == "pending")) is None
+    page = client.get("/calendar?m=2026-11").text
+    assert "k-task" in _cell(page, "2026-11-18") and "k-proposal" not in _cell(page, "2026-11-18")
+    assert "배치도 확정" not in _cell(page, "2026-11-24")
+
+
+def test_calendar_department_filter_and_bad_month(client):
+    login(client)
+    page = client.get("/calendar?m=2026-11&dept=재정국").text
+    assert "배치도 확정" not in page and "가을축제" in _cell(page, "2026-11-20")   # 행사일은 국서와 상관없이 보임
+    assert "2026년 11월" in client.get("/calendar?m=abc").text                    # 잘못된 달 → 오늘이 있는 달
+
+
+def _contact(c, **kw):
+    data = {"category": "외부·제휴업체", "name": "", "role": "", "phone": "", "email": "", "memo": ""} | kw
+    return c.post("/contacts", data=data, follow_redirects=False)
+
+
+def test_contacts_are_entered_by_users_and_phone_is_masked(client):
+    login(client)
+    assert 'data-testid="contact-row"' not in client.get("/").text          # 미리 넣는 연락처 없음
+    assert _contact(client, name="가상음향 담당", role="무대 음향 대행", phone="010-1234-5678").headers["location"] == "/#contacts"
+    home = client.get("/").text
+    assert home.count('data-testid="contact-row"') == 1
+    assert "010-****-5678" in home and 'data-phone="010-1234-5678"' in home
+    r = _contact(client, name="형식 오류", email="not-an-email")
+    assert r.headers["location"].startswith("/?cerr=")
+    assert "이메일 형식" in client.get(r.headers["location"]).text
+    assert "아무 문장" not in client.get("/?cerr=아무 문장").text           # 주소로 임의 문장을 띄울 수 없음
+    assert _contact(client, category="없는 구분", name="x").headers["location"].startswith("/?cerr=")
+    assert client.get("/").text.count('data-testid="contact-row"') == 1
+    from sqlalchemy import select
+    from kgb.web.db import Contact, SessionLocal
+    with SessionLocal() as db:
+        cid = db.scalar(select(Contact.id))
+    client.post(f"/contacts/{cid}", data={"category": "학교", "name": "가상음향 담당", "role": "학생지원팀", "phone": "", "email": "", "memo": ""})
+    with SessionLocal() as db:
+        c = db.get(Contact, cid)
+        assert (c.category, c.role, c.updated_by) == ("학교", "학생지원팀", "tester")
+    client.post(f"/contacts/{cid}/delete")
+    assert 'data-testid="contact-row"' not in client.get("/").text
+
+
+def test_contacts_never_reach_the_agent_and_survive_demo_reset(client):
+    login(client)
+    _contact(client, category="학생회 내부", name="가상학생연락처", phone="010-9876-5432", email="fake@example.com")
+    from kgb.web import seed, service
+    from kgb.web.db import SessionLocal
+    with SessionLocal() as db:
+        ws = service.build_workspace(db)
+        assert not any("9876" in c.text or "가상학생연락처" in c.text for c in ws.chunks)
+    r = client.post("/ask", data={"text": "이번 주에 뭐부터 해야 해?", "project": "가을축제"}, follow_redirects=False)
+    run = client.get(r.headers["location"].replace("/runs/", "/api/runs/")).text
+    assert "9876" not in run and "가상학생연락처" not in run
+    seed.main(["--user", "tester", "--demo", "--reset"])               # 데모 초기화는 사용자가 넣은 연락처를 지우지 않음
+    assert "가상학생연락처" in client.get("/").text

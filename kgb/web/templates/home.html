@@ -1,5 +1,15 @@
 {% extends "base.html" %}
 {% from "macros.html" import evidence_card, trigger_label, final_badge %}
+{% macro contact_fields(c=None, cat=None) -%}
+<div class="cform">
+  <label>구분<select name="category" required>{% for k in CONTACT_CATEGORIES %}<option {{ 'selected' if (c and c.category == k) or (not c and cat == k) }}>{{ k }}</option>{% endfor %}</select></label>
+  <label>이름·기관명<input name="name" required maxlength="64" value="{{ c.name if c }}"></label>
+  <label>소속·직책<input name="role" maxlength="128" value="{{ c.role if c }}" placeholder="예: 재정국장 / 학생지원팀 / ○○음향 담당"></label>
+  <label>전화<input name="phone" maxlength="32" inputmode="tel" value="{{ c.phone if c }}"></label>
+  <label>이메일<input name="email" maxlength="128" inputmode="email" value="{{ c.email if c }}"></label>
+  <label class="wide">메모<input name="memo" maxlength="1000" value="{{ c.memo if c }}" placeholder="예: 견적 담당, 평일 10–17시 통화 가능"></label>
+</div>
+{%- endmacro %}
 {% block body %}
 <h1 class="h1">학생회 업무 <span class="muted small">{{ d.today.strftime('%Y년 %m월 %d일') }}</span></h1>
 
@@ -74,5 +84,39 @@
     {% if r.final["items"] | length > 2 %}<a class="small" href="/runs/{{ r.id }}">외 {{ r.final["items"] | length - 2 }}건 보기</a>{% endif %}
   </div>
   {% else %}<p class="muted">아직 추천이 없습니다. 자료를 올리거나 질문해 보세요.</p>{% endfor %}
+</section>
+
+<section id="contacts" data-testid="contacts">
+  <h2 class="h2">인적사항·연락처</h2>
+  <p class="muted small">직접 입력·수정합니다. 이 목록은 에이전트 검색·외부 AI 로 보내지 않습니다. 전화번호는 눌러야 전체가 보입니다.</p>
+  {% if cerr %}<p class="warn small" data-testid="contact-error">{{ cerr }}</p>{% endif %}
+  {% for cat, rows in contacts.items() %}
+  <h3 class="h3">{{ cat }} <span class="muted small">{{ rows | length }}</span></h3>
+  {% if rows %}
+  <table class="table contacts">
+    <thead><tr><th>이름</th><th>소속·직책</th><th>전화</th><th>이메일</th><th>메모</th><th></th></tr></thead>
+    <tbody>
+    {% for c in rows %}
+    <tr data-testid="contact-row">
+      <td>{{ c.name }}</td>
+      <td>{{ c.role }}</td>
+      <td>{% if c.phone %}<button type="button" class="link reveal" data-phone="{{ c.phone }}" title="눌러서 전체 번호 보기">{{ c.phone | masked }}</button>{% endif %}</td>
+      <td>{% if c.email %}<a href="mailto:{{ c.email }}">{{ c.email }}</a>{% endif %}</td>
+      <td class="muted small">{{ c.memo }}</td>
+      <td class="nowrap">
+        <details class="inline-edit"><summary class="small">수정</summary>
+          <form method="post" action="/contacts/{{ c.id }}">{{ contact_fields(c) }}<button class="btn small primary">저장</button></form>
+        </details>
+        <form method="post" action="/contacts/{{ c.id }}/delete" class="inline" onsubmit="return confirm('{{ c.name }} 연락처를 지울까요?')"><button class="link small">삭제</button></form>
+      </td>
+    </tr>{% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted small">아직 없습니다.</p>{% endif %}
+  {% endfor %}
+  <details class="card add-contact" {{ 'open' if cerr }}>
+    <summary>연락처 추가</summary>
+    <form method="post" action="/contacts" data-testid="contact-add">{{ contact_fields() }}<button class="btn primary">추가</button></form>
+  </details>
 </section>
 {% endblock %}

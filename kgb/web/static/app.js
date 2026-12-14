@@ -1,4 +1,4 @@
-// KGB_Agent 화면 동작: 피드백 버튼, 제출 중 표시, 근거 위치로 스크롤, 서비스 워커 등록
+// KGB_Agent 화면 동작: 피드백 버튼, 전화번호 보기, 제출 중 표시, 근거 위치로 스크롤, 서비스 워커 등록
 document.addEventListener("click", async (ev) => {
   const btn = ev.target.closest(".fb .chip");
   if (!btn) return;
@@ -8,6 +8,16 @@ document.addEventListener("click", async (ev) => {
   if (res.ok) {
     box.querySelectorAll(".chip").forEach((c) => c.classList.toggle("on", c === btn));
   }
+});
+
+// 연락처: 가린 전화번호를 누르면 전체 번호(전화 걸기 링크)로 바꾼다
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("button.reveal");
+  if (!b) return;
+  const a = document.createElement("a");
+  a.href = "tel:" + b.dataset.phone.replace(/[^0-9+]/g, "");
+  a.textContent = b.dataset.phone;
+  b.replaceWith(a);
 });
 
 document.querySelectorAll("form[data-busy]").forEach((f) => {

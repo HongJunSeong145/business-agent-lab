@@ -18,6 +18,7 @@
     <a href="/" class="{{ 'on' if request.url.path == '/' }}">홈</a>
     <a href="/docs" class="{{ 'on' if request.url.path.startswith('/docs') }}">자료</a>
     <a href="/depts" class="{{ 'on' if request.url.path.startswith('/depts') or request.url.path.startswith('/tasks') }}">국서별 업무</a>
+    <a href="/calendar" class="{{ 'on' if request.url.path.startswith('/calendar') }}">달력</a>
     <a href="/board" class="{{ 'on' if request.url.path.startswith('/board') }}">업무 보드</a>
     <a href="/runs" class="{{ 'on' if request.url.path.startswith('/runs') }}">작업 기록</a>
   </nav>
@@ -30,6 +31,7 @@
   <a href="/" class="{{ 'on' if request.url.path == '/' }}">홈</a>
   <a href="/docs" class="{{ 'on' if request.url.path.startswith('/docs') }}">자료</a>
   <a href="/depts" class="{{ 'on' if request.url.path.startswith('/depts') or request.url.path.startswith('/tasks') }}">국서</a>
+  <a href="/calendar" class="{{ 'on' if request.url.path.startswith('/calendar') }}">달력</a>
   <a href="/board" class="{{ 'on' if request.url.path.startswith('/board') }}">보드</a>
   <a href="/runs" class="{{ 'on' if request.url.path.startswith('/runs') }}">기록</a>
 </nav>

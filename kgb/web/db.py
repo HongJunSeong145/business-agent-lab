@@ -1,7 +1,8 @@
 """
 DB 모델 (SQLAlchemy). 웹과 휴대폰이 같은 서버·같은 DB 를 쓴다.
 
-하는 일: 사용자, 올린 자료(원본 바이트 포함), 업무 보드, 에이전트 실행과 스텝(결정 기록), 보드 변경 제안, 피드백을 저장한다.
+하는 일: 사용자, 올린 자료(원본 바이트 포함), 업무 보드, 에이전트 실행과 스텝(결정 기록), 보드 변경 제안, 피드백,
+    인적사항·연락처(사용자가 직접 입력)를 저장한다.
 입력: DATABASE_URL (없으면 var/kgb.sqlite3)
 출력: 세션 팩토리 SessionLocal, 모델 클래스
 표 이름은 모두 kgb2_ 로 시작한다: Project 1 과 같은 PostgreSQL 을 써도 users·tasks 등 이름이 겹치지 않게.
@@ -107,6 +108,21 @@ class Feedback(Base):
     kind: Mapped[str] = mapped_column(String(16))     # up | down | done | irrelevant
     user: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class Contact(Base):
+    """인적사항·연락처. 사용자가 화면에서 직접 넣고 고친다 (시드·데모 자료 없음).
+    개인정보라서 에이전트 작업 공간·검색 색인·외부 LLM 으로 절대 들어가지 않는다 (build_workspace 가 읽지 않음)"""
+    __tablename__ = "kgb2_contacts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category: Mapped[str] = mapped_column(String(32))          # 학생회 내부 | 학교 | 외부·제휴업체
+    name: Mapped[str] = mapped_column(String(64))
+    role: Mapped[str] = mapped_column(String(128), default="")  # 소속·직책 (예: 재정국장, 학생지원팀, ○○음향 담당)
+    phone: Mapped[str] = mapped_column(String(32), default="")
+    email: Mapped[str] = mapped_column(String(128), default="")
+    memo: Mapped[str] = mapped_column(Text, default="")
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
 class Setting(Base):

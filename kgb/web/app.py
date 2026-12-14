@@ -9,6 +9,9 @@
     /runs/{id}                     최종 결과·근거 카드·보드 변경 제안(승인/거절)·피드백·결정 기록 패널
     /docs, /docs/{id}              자료 목록(사업 그룹 수정), 원문 보기(근거 위치 강조)
     /board                         업무 보드
+    /depts, /depts/{국서}, /tasks/{id}  국서별 업무 공간, 업무 화면("이 업무 도와줘")
+    /calendar                      달력: 업무 기한(확정)·승인 대기 제안(점선)·자료에서 읽은 행사일·정산 기한
+    POST /contacts...              인적사항·연락처 (홈 맨 아래, 사용자가 직접 입력·수정·삭제)
     /api/...                       같은 데이터를 JSON 으로
 실행: uvicorn kgb.web.app:app --reload  (먼저 python -m kgb.web.seed 로 계정·데모 자료)
 """
@@ -28,6 +31,7 @@ from sqlalchemy.orm import Session
 from kgb.groups import COMMON, DEMO_PROJECTS
 from kgb.ingest.parse import UnsupportedFormat
 
+from . import contacts as contacts_svc
 from . import service
 from .auth import COOKIE, MAX_AGE, make_cookie, read_cookie, verify_password
 from .db import AgentRun, Document, Feedback, Proposal, SessionLocal, TaskRow, User, init_db
@@ -47,7 +51,9 @@ async def lifespan(_app):
 app = FastAPI(title="KGB_Agent 2.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
-templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, PROJECTS=DEMO_PROJECTS, COMMON=COMMON)
+templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, PROJECTS=DEMO_PROJECTS, COMMON=COMMON,
+                             CONTACT_CATEGORIES=contacts_svc.CATEGORIES)
+templates.env.filters["masked"] = contacts_svc.masked
 
 
 
@@ -107,8 +113,40 @@ def logout():
 
 # ── 홈 ──
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
-    return page(request, "home.html", d=service.home_data(db))
+def home(request: Request, cerr: str = "", user: str = Depends(current_user), db: Session = Depends(get_db)):
+    return page(request, "home.html", d=service.home_data(db), contacts=contacts_svc.grouped(db),
+                cerr=contacts_svc.MESSAGES.get(cerr, ""))
+
+
+# ── 인적사항·연락처 (사용자가 직접 입력) ──
+def _contact_form(category: str, name: str, role: str, phone: str, email: str, memo: str) -> dict:
+    return {"category": category, "name": name, "role": role, "phone": phone, "email": email, "memo": memo}
+
+
+def _contact_saved(db: Session, form: dict, user: str, cid: int | None = None):
+    try:
+        contacts_svc.save(db, form, user, cid)
+    except contacts_svc.ContactError as e:
+        return RedirectResponse(f"/?cerr={e.code}#contacts", status_code=303)
+    return RedirectResponse("/#contacts", status_code=303)
+
+
+@app.post("/contacts")
+def contact_add(category: str = Form(""), name: str = Form(""), role: str = Form(""), phone: str = Form(""),
+                email: str = Form(""), memo: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    return _contact_saved(db, _contact_form(category, name, role, phone, email, memo), user)
+
+
+@app.post("/contacts/{cid}")
+def contact_edit(cid: int, category: str = Form(""), name: str = Form(""), role: str = Form(""), phone: str = Form(""),
+                 email: str = Form(""), memo: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    return _contact_saved(db, _contact_form(category, name, role, phone, email, memo), user, cid)
+
+
+@app.post("/contacts/{cid}/delete")
+def contact_delete(cid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    contacts_svc.delete(db, cid)
+    return RedirectResponse("/#contacts", status_code=303)
 
 
 @app.post("/upload")
@@ -223,6 +261,12 @@ def task_status(tid: int, status: str = Form(...), next: str = Form("/board"), u
     t.status = status
     db.commit()
     return RedirectResponse(_local(next, "/board"), status_code=303)
+
+
+# ── 달력 ──
+@app.get("/calendar", response_class=HTMLResponse)
+def calendar_view(request: Request, m: str = "", dept: str = "", user: str = Depends(current_user), db: Session = Depends(get_db)):
+    return page(request, "calendar.html", c=service.calendar_data(db, m or None, dept or None))
 
 
 # ── 국서별 업무 공간 ──
