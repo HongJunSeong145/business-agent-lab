@@ -11,3 +11,7 @@
 | 12-14 | `kgb/retrieval/*`(BM25·LSA·RRF·사전), `eval/run.py`, `eval/queries.csv`·`scenarios.json` 초안(라벨은 사용자 검토 전) | `python -m eval.run --section retrieval`. 정답 라벨은 `eval/queries.csv`의 gold 발췌를 원문에서 찾아 확인 |
 | 12-14 | `kgb/groups.py` 사업 배정·그룹 검색 | `pytest tests/py/test_groups.py`. 배정 결과를 `manifest.csv`의 사업 열과 비교 |
 | 12-14 | `kgb/agent/*` 루프·도구·차단 규칙·정합성 점검·정책, `eval/run_agent.py` | `python -m eval.run --section agent`의 결정 기록을 읽고 각 지적이 원문·세칙과 맞는지 확인(특히 품의 기한 계산, 10% 기준). 세칙 조항 해석이 학생회 실제 규정과 다르면 `checks.py` 상단 상수 수정 |
+| 12-14 | `kgb/web/*`(FastAPI·템플릿·PWA·시드), `tests/py/test_web.py`, `tests/py/test_no_secrets.py` | `pytest -q`. 직접 실행(`docs/notes/run.md` "웹 실행")해서 업로드·근거 클릭·승인을 눌러 보기. 휴대폰으로 같은 계정 로그인 |
+| 12-14 | `tests/e2e/test_e2e.py`(Playwright), 스크린숏 | `python -m pytest tests/e2e -q`. `tests/screenshots/keep/` 의 그림이 실제 화면과 같은지 |
+| 12-14 | 인용을 원문 기준으로(`Chunk.source`, `cite()`), '행사 뒤 마감' 규칙 수정 | 근거 카드 인용을 원문 화면의 하이라이트와 글자 단위로 비교. 데모 날짜 11/18 에 "뭐부터?"를 물어 제안 기한이 오늘 이후인지 |
+| 12-14 | `docs/acceptance_results.md`, `docs/notes/demo_script.md` 초안 | 숫자를 `eval/results/latest.md` 와 대조. 시연 순서는 직접 한 번 따라 해 보고 고치기 |
