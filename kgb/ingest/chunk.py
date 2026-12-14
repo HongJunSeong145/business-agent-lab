@@ -37,7 +37,7 @@ class Chunk:
     doc_type: str          # minutes | plan | settlement | report | rule | other
     section: str           # 제목 경로, 예: "Ⅲ. 논의 및 심의 안건 > 1. 축제 … 에 관한 건"
     part: str              # 회의정보 | 보고 | 논의 | 결정 | 업무지시 | 기타 | 개요 | 예산 | 집행내역 | 정산합계 …
-    text: str              # 검색·인용 대상 본문
+    text: str              # 검색 대상 본문 (표의 행은 '[업무 지시] 부서: …' 처럼 다시 쓴 글일 수 있다)
     block_ids: list[int]   # 원문 위치: 이 조각을 이루는 블록 번호 (근거 카드 하이라이트용)
     page: int | None = None
     sheet: str | None = None
@@ -51,6 +51,7 @@ class Chunk:
     amount: int | None = None     # 정산 행의 금액
     table: list[list[str]] | None = None  # 표가 있으면 행 목록 (머리 행 포함)
     project: str | None = None    # groups.py 가 채운다
+    source: str = ""              # 원문 그대로의 글 (블록 글을 이어 붙임). 인용문은 여기에 있어야 한다
 
     def location_label(self) -> str:
         """근거 카드에 보이는 위치 표시"""
@@ -59,7 +60,9 @@ class Chunk:
             where.append(f"{self.page}쪽")
         if self.sheet:
             where.append(f"시트 '{self.sheet}'" + (f" {self.rows[0]}행" if self.rows else ""))
-        where.append(self.section or self.part)
+        label = self.section or self.part
+        if not (self.sheet and label == f"시트 {self.sheet}"):   # 시트 이름을 두 번 쓰지 않는다
+            where.append(label)
         return " · ".join(where)
 
 
@@ -142,7 +145,7 @@ class _Builder:
             sheet=blocks[0].sheet, rows=(min(rows), max(rows)) if rows else None,
             doc_title=self.title, doc_date=self.date, term=self.term,
             departments=sorted(set(_DEPT_RE.findall(depts_text)), key=DEPARTMENTS.index),
-            due_dates=due, stage=_STAGE_BY_TYPE.get(self.doc_type), **extra,
+            due_dates=due, stage=_STAGE_BY_TYPE.get(self.doc_type), source="\n".join(b.text for b in blocks), **extra,
         )
         self.chunks.append(c)
         return c

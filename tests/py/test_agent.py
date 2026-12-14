@@ -97,6 +97,41 @@ def test_consistency_findings_on_festival(ws_all):
         assert f.evidence and all(verify_quote(ws_all, c, q) for c, q in f.evidence if not c.startswith("board:"))
 
 
+def test_after_event_rules_respect_post_event_work_and_today():
+    """행사(11/20) 뒤 마감: 정산·결과보고는 원래 행사 뒤 일이라 지적하지 않고, 앞당길 기한은 오늘보다 앞일 수 없다"""
+    from kgb.agent.checks import check_board
+    board = [{"title": "푸드트럭·부스 배치도 확정", "department": "집행국", "due": "2026-11-24", "project": "가을축제"},
+             {"title": "축제 정산서·결과보고서 제출", "department": "재정국", "due": "2026-12-04", "project": "가을축제"}]
+    ws = build_workspace("2026-11-18", ["가을축제/*"], board)
+    found = check_board(ws.chunks, ws.board, "가을축제", ws.today, ws.retriever.index)
+    after = [f for f in found if f.kind == "after_event"]
+    assert [f.board["title"] for f in after] == ["푸드트럭·부스 배치도 확정"]
+    assert after[0].board["due"] >= "2026-11-18"                     # 11/17(이미 지남)로 제안하지 않음
+    # 행사가 이미 끝났으면 '행사 뒤 마감' 지적 자체가 의미 없다
+    ws2 = build_workspace("2026-11-22", ["가을축제/*"], board[:1])
+    assert not [f for f in check_board(ws2.chunks, ws2.board, "가을축제", ws2.today) if f.kind == "after_event"]
+
+
+def test_question_path_turns_board_fix_into_proposal():
+    board = [{"title": "푸드트럭·부스 배치도 확정", "department": "집행국", "due": "2026-11-24", "project": "가을축제"}]
+    ws = build_workspace("2026-11-18", ["가을축제/*"], board)
+    st = run_agent(ws, {"type": "question", "project": "가을축제", "text": "이번 주에 뭐부터 해야 해?"}, RulePolicy())
+    acts = [s["action"] for s in st.steps]
+    assert "update_task_board" in acts and acts[-1] == "recommend"
+    props = st.final["proposals"]
+    assert props and props[0]["op"] == "update" and props[0]["due"] >= "2026-11-18"
+    assert ws.board[0].due == "2026-11-24"                            # 승인 전에는 보드가 그대로
+
+
+def test_quotes_are_original_text_not_rewritten_rows(ws_all):
+    """표 행을 다시 쓴 조각('[업무 지시] …', '[집행내역] … 증빙: 없음')의 인용은 원문 행 그대로여야 한다"""
+    rows = [c for c in ws_all.chunks if c.text != c.source and len(c.block_ids) == 1]
+    assert rows
+    for c in rows:
+        assert not verify_quote(ws_all, c.chunk_id, c.text)          # 다시 쓴 글은 원문 인용으로 인정하지 않음
+        assert E.quote_in_chunk(E.cite(c, c.text), c)                 # cite() 가 원문 행으로 바꿔 준다
+
+
 def test_snack_settlement_within_budget():
     ws = build_workspace("2026-12-07", ["간식나눔/*"], [])
     from kgb.agent.checks import check_project

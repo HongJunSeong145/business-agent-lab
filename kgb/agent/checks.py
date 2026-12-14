@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from kgb.groups import COMMON
 from kgb.ingest.chunk import _DEPT_RE, Chunk
 
-from .evidence import best_line, lines_of
+from .evidence import best_line, cite, lines_of
 
 OVERSPEND_LIMIT = 0.10      # 세칙 제5조: 기획안 예산 10% 넘게 초과 → 변경 품의
 PUMUI_DAYS = 21             # 세칙 제5조: 행사일 21일 전까지 품의
@@ -329,6 +329,10 @@ def check_danunwi(chunks: list[Chunk], project: str) -> list[Finding]:
                     [(plan.chunk_id, _line_with(plan, "합계"))] + ([rule] if rule else []))]
 
 
+# 행사 뒤에 하는 것이 맞는 업무 (정산·결과 보고·반납 등) → '행사 후 마감' 지적에서 뺀다
+POST_EVENT = re.compile(r"정산|결과\s*보고|보고서|회계|반납|철거|회수|후기|설문|평가|사후|감사")
+
+
 def check_board(chunks: list[Chunk], board: list, project: str, today: date, index=None) -> list[Finding]:
     out = []
     evs = event_dates(chunks, project, today.year)
@@ -341,10 +345,12 @@ def check_board(chunks: list[Chunk], board: list, project: str, today: date, ind
         ev = [src] if src else [(f"board:{t.id}", f"{t.title} · {t.department} · 기한 {t.due} · {t.status}")]
         if due < today:
             out.append(Finding("overdue", "warn", f"'{t.title}'({t.department}) 기한 {due:%m/%d}이 {(today - due).days}일 지났는데 완료되지 않음 → 가장 먼저 처리", ev))
-        elif event and due > event[0]:
-            new_due = _plan_date_for(chunks, project, t.title, today.year) or (event[0] - timedelta(days=3))
+        elif event and due > event[0] >= today and not POST_EVENT.search(t.title):
+            # 새 기한: 기획안 일정표의 날짜 → 없으면 행사 3일 전. 오늘보다 앞이면 오늘(이미 지난 날짜는 제안하지 않음)
+            new_due = max(_plan_date_for(chunks, project, t.title, today.year) or (event[0] - timedelta(days=3)), today)
+            urgent = " (오늘 바로)" if new_due == today else ""
             out.append(Finding("after_event", "warn",
-                               f"'{t.title}' 기한 {due:%m/%d}이 행사일 {event[0]:%m/%d}보다 늦음 → {new_due:%m/%d}로 앞당기기 제안",
+                               f"'{t.title}' 기한 {due:%m/%d}이 행사일 {event[0]:%m/%d}보다 늦음 → {new_due:%m/%d}{urgent}로 앞당기기 제안",
                                ev + [(event[1].chunk_id, event[2])],
                                board={"op": "update", "task_id": t.id, "title": t.title, "due": new_due.isoformat(),
                                       "why": f"행사일 {event[0]:%m/%d} 이전에 끝나야 함"}))
@@ -420,5 +426,8 @@ def check_project(chunks: list[Chunk], board: list, project: str, today: date, i
     deadlines = [f for f in check_deadlines(chunks, project, today) if not _same_as_board(f, board)]
     found = (check_budget(chunks, project) + check_receipts(chunks, project) + check_pumui(chunks, project, today)
              + check_danunwi(chunks, project) + board_found + deadlines)
+    by_id = {c.chunk_id: c for c in chunks}
+    for f in found:   # 인용문을 원문 그대로의 글로 (표 행을 다시 쓴 조각 → 원래 행)
+        f.evidence = [(cid, cite(by_id[cid], q) if cid in by_id else q) for cid, q in f.evidence]
     order = {"warn": 0, "info": 1}
     return sorted(found, key=lambda f: (order[f.severity], KIND_ORDER.index(f.kind) if f.kind in KIND_ORDER else 99))

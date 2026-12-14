@@ -148,6 +148,18 @@ def lines_of(text: str) -> list[str]:
     return out
 
 
+def cite(chunk: Chunk, quote: str) -> str:
+    """인용문을 원문 그대로의 글로 맞춘다.
+    표의 한 행을 다시 쓴 조각('[업무 지시] 재정국: … (기한 …)', '[집행내역] 항목: … | 증빙: 없음')에서 뽑은 인용은
+    화면의 원문(행 그대로)과 다르므로, 그 행의 원문 전체로 바꾼다. 이미 원문에 있으면 그대로."""
+    src = chunk.source or chunk.text
+    if _squash(quote) in _squash(src):
+        return quote
+    if len(chunk.block_ids) == 1:
+        return src.strip()
+    return quote   # 여러 블록 조각인데 원문에 없으면 그대로 둔다 → quote_in_chunk 에서 걸린다
+
+
 def best_line(chunk: Chunk, focus: str, prefer: str | None = None) -> str:
     """조각에서 focus(질문이나 항목 문장)와 가장 많이 겹치는 한 줄. 인용문으로 쓴다 (원문 그대로)"""
     want = set(index_tokens(focus))   # 형태소 + 글자 2-gram: 형태소 분석이 틀려도('다과비') 줄을 맞춘다
@@ -163,7 +175,7 @@ def best_line(chunk: Chunk, focus: str, prefer: str | None = None) -> str:
             s += 0.5
         if s > best_s:
             best, best_s = ln, s
-    return best or chunk.text.strip()[:120]
+    return cite(chunk, best or chunk.text.strip()[:120])
 
 
 def score_hits(index: SearchIndex, query: str, hits: list[Hit]) -> list[Evidence]:
@@ -211,5 +223,6 @@ def _squash(s: str) -> str:
 
 
 def quote_in_chunk(quote: str, chunk: Chunk) -> bool:
+    """인용문이 원문(chunk.source)에 그대로 있는가 (공백 무시). 다시 쓴 검색용 글(chunk.text)은 기준이 아니다."""
     q = _squash(quote)
-    return len(q) >= 4 and q in _squash(chunk.text)
+    return len(q) >= 4 and q in _squash(chunk.source or chunk.text)

@@ -113,6 +113,10 @@ class RulePolicy:
         if broad and project and "check_consistency" not in done:
             return Decision("check_consistency", {"project": project},
                             "할 일 전체(무엇부터/무엇이 남았나)를 묻는 질문 → 보드 기한·정산·마감을 점검해야 답할 수 있음")
+        changes = self._board_changes(ws, state)
+        if changes and "update_task_board" not in done:
+            return Decision("update_task_board", {"changes": changes},
+                            f"점검에서 보드 기한 문제 {len(changes)}건 → 고칠 기한을 보드에 제안(승인 필요)")
         if suff.ok or (broad and state.findings):
             return Decision("recommend", {"items": self._items(ws, state)},
                             f"근거 충분성 통과({suff.reason})" if suff.ok else "점검 결과에 근거 있는 지적이 있음")

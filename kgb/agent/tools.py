@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from kgb.groups import COMMON
 
 from .checks import Finding, check_project
-from .evidence import TOP_K, Evidence, Sufficiency, best_line, judge, lines_of, quote_in_chunk, score_hits
+from .evidence import TOP_K, Evidence, Sufficiency, best_line, cite, judge, lines_of, quote_in_chunk, score_hits
 from .workspace import Task, Workspace
 
 TERMINAL = ("recommend", "request_missing_info", "abstain")
@@ -89,7 +89,7 @@ def extract_tasks(ws: Workspace, state: RunState, filename: str) -> ToolResult:
         due = c.due_dates[0] if c.due_dates else None
         tasks.append(Task(what, dept, due, "todo", c.project, c.chunk_id))
         covered.add((dept, due))
-        _remember(state, c.chunk_id, c.text.strip())
+        _remember(state, c.chunk_id, cite(c, c.text.strip()))
     # 표에 없는 회의 결정('-> 홍보국은 … 까지')도 할 일로
     for c in cs:
         if c.part != "결정":
