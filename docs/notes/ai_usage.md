@@ -16,3 +16,4 @@
 | 12-14 | 인용을 원문 기준으로(`Chunk.source`, `cite()`), '행사 뒤 마감' 규칙 수정 | 근거 카드 인용을 원문 화면의 하이라이트와 글자 단위로 비교. 데모 날짜 11/18 에 "뭐부터?"를 물어 제안 기한이 오늘 이후인지 |
 | 12-14 | `docs/acceptance_results.md`, `docs/notes/demo_script.md` 초안 | 숫자를 `eval/results/latest.md` 와 대조. 시연 순서는 직접 한 번 따라 해 보고 고치기 |
 | 12-14 | 업무 트리거(`kgb/agent/loop.py`·`policy.py`·`checks.py`의 `task_source`·`findings_for_task`), 국서·업무 화면(`kgb/web/templates/dept*.html`·`task.html`, `service.py`), 시드 보드 | 데모 국서 화면에서 업무를 몇 개 골라 "이 업무가 나온 곳"이 정말 그 업무의 출처인지 원문과 대조. 단계 분류(`groups.py` `_STAGE_RULES`)가 학생회 실무 감각과 맞는지. W01–W07 기대가 합리적인지 |
+| 12-14 | 달력(`service.calendar_data`, `doc_events`, `calendar.html`), 인적사항·연락처(`kgb/web/contacts.py`, `Contact` 표, 홈 맨 아래), 같은 제안 함께 처리(`proposal_key`) | 달력의 행사일·정산 기한이 실제 일정과 맞는지(원문 링크로 확인). 연락처 구분(학생회 내부·학교·외부·제휴업체)과 칸(학번 없음)이 실제 쓰임에 맞는지. 시연 녹화 때 실제 연락처가 나오지 않는지 |
