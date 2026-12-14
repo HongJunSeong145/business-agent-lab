@@ -1,0 +1,26 @@
+[project]
+name = "kgb-agent"
+version = "2.0.0.dev0"
+description = "KGB_Agent 2.0 — 학생회 자료에 근거해 다음 할 일과 레퍼런스를 추천하는 업무 에이전트"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "sqlalchemy>=2.0",
+  "jinja2>=3.1",
+  "python-multipart>=0.0.9",
+  "pdfplumber>=0.11",
+  "python-docx>=1.1",
+  "openpyxl>=3.1",
+  "kiwipiepy>=0.18",
+  "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[tool.setuptools.packages.find]
+include = ["kgb*", "eval*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/py"]
