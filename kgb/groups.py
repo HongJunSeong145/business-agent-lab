@@ -31,9 +31,9 @@ from kgb.retrieval.index import RRF_K, Hit, SearchIndex
 from kgb.retrieval.korean import index_tokens, tokenize
 
 COMMON = "공통"
-ASSIGN_MIN = 0.5        # 사업 이름 토큰의 절반 이상이 나와야 배정 (근거: docs/decisions.md 12-15)
+ASSIGN_MIN = 0.5        # 사업 이름 토큰의 절반 이상이 나와야 배정 (근거: docs/decisions.md "사업 배정")
 PER_DOC_LIMIT = 3       # 상위 결과에서 한 문서당 최대 조각 수 (다양성 조정, 기본 꺼짐: dev 에서 손해)
-LOCAL_WEIGHT = 0.5      # 사업 그룹 순위의 RRF 가중 (dev 에서 0~1 중 선택, docs/decisions.md 12-15)
+LOCAL_WEIGHT = 0.5      # 사업 그룹 순위의 RRF 가중 (dev 에서 0~1 중 선택, docs/decisions.md "그룹 검색")
 SIM_MIN = 0.15          # 그룹 단계: 그룹 중심과의 코사인 유사도 하한
 SIM_MARGIN = 1.3        # 그룹 단계: 1등이 2등보다 이 배수 이상 높아야 배정 (애매하면 공통)
 

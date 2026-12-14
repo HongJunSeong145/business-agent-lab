@@ -20,7 +20,7 @@ from kgb.ingest.chunk import Chunk
 from kgb.retrieval.index import Hit, SearchIndex
 from kgb.retrieval.korean import _KEEP, _kiwi, index_tokens, tokenize
 
-# 근거 충분성 기준: dev 질의(답 있는 15개 + 답 없는 5개)에서만 정했다 (docs/decisions.md 12-16)
+# 근거 충분성 기준: dev 질의(답 있는 15개 + 답 없는 5개)에서만 정했다 (docs/decisions.md "근거 충분성 판단")
 SUFFICIENT_MIN = 0.60   # dev: 0.5~0.6 에서 답 있는 질의 통과 12/15, 0.6 에서 답 없는 질의 차단 4/5 로 가장 균형
 TOP_K = 5
 # 동사·형용사는 바꿔 말하기 쉬워('뽑다'↔'인쇄', '붙이다'↔'게시') 명사보다 가볍게 센다.

@@ -8,3 +8,6 @@
 | 12-14 | P1 코드 `project1/` 이동, `render.yaml` `rootDir` | `cd project1 && pnpm install && pnpm --filter @kgb/rules test && pnpm typecheck` (Claude 실행 결과: 커버리지 100%, 타입 검사 통과, 단위 테스트 135개 통과) |
 | 12-14 | 데모 자료 원본 15개 + `data/demo/build_demo.py` | 원본 md를 직접 읽고 사실관계(날짜·금액)가 서로 맞는지, 심어 둔 불일치가 의도대로인지 확인 |
 | 12-14 | `kgb/ingest/parse.py`, `kgb/ingest/chunk.py` | `pytest -q` (20개). 조각 확인: 아래 `docs/notes/run.md`의 "조각 보기" 명령 |
+| 12-14 | `kgb/retrieval/*`(BM25·LSA·RRF·사전), `eval/run.py`, `eval/queries.csv`·`scenarios.json` 초안(라벨은 사용자 검토 전) | `python -m eval.run --section retrieval`. 정답 라벨은 `eval/queries.csv`의 gold 발췌를 원문에서 찾아 확인 |
+| 12-14 | `kgb/groups.py` 사업 배정·그룹 검색 | `pytest tests/py/test_groups.py`. 배정 결과를 `manifest.csv`의 사업 열과 비교 |
+| 12-14 | `kgb/agent/*` 루프·도구·차단 규칙·정합성 점검·정책, `eval/run_agent.py` | `python -m eval.run --section agent`의 결정 기록을 읽고 각 지적이 원문·세칙과 맞는지 확인(특히 품의 기한 계산, 10% 기준). 세칙 조항 해석이 학생회 실제 규정과 다르면 `checks.py` 상단 상수 수정 |
