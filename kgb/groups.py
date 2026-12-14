@@ -174,9 +174,11 @@ class GroupedRetriever:
     """그룹을 쓰는 검색: 전체 순위 + 현재 사업 그룹 순위를 RRF로 합치고, 문서당 조각 수를 제한한다"""
 
     def __init__(self, chunks: list[Chunk], index: SearchIndex | None = None,
-                 projects: dict[str, str] = DEMO_PROJECTS, diversity: bool = False, local_weight: float = LOCAL_WEIGHT):
+                 projects: dict[str, str] = DEMO_PROJECTS, diversity: bool = False, local_weight: float = LOCAL_WEIGHT,
+                 assign: bool = True):
         self.chunks = [copy.copy(c) for c in chunks]   # 원본을 건드리지 않는다
-        self.assignments = assign_projects(self.chunks, projects)
+        # assign=False: 이미 배정된 사업(Chunk.project)을 그대로 쓴다 (에이전트 작업 공간은 assign_group 도구로 배정)
+        self.assignments = assign_projects(self.chunks, projects) if assign else {}
         self.index = SearchIndex(self.chunks)          # 색인 글에 '사업: …'이 들어간다
         self.diversity = diversity
         self.local_weight = local_weight
