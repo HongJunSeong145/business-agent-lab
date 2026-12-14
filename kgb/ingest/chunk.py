@@ -238,11 +238,14 @@ def _chunk_settlement(doc: ParsedDoc, bld: _Builder) -> None:
         if b.cells == b.header:
             continue
         header = b.header or []
-        pairs = [(h, v) for h, v in zip(header, b.cells or []) if v]
+        cells = list(b.cells or []) + [""] * max(0, len(header) - len(b.cells or []))
+        # 빈 증빙 칸은 '없음'으로 적는다: 증빙이 없다는 사실 자체가 정산 점검의 신호다
+        is_total = any("합계" in (c or "") for c in cells[:3])
+        pairs = [(h, v or ("없음" if "증빙" in h and not is_total else "")) for h, v in zip(header, cells)]
+        pairs = [(h, v) for h, v in pairs if v]
         text = " | ".join(f"{h}: {v}" for h, v in pairs)
         amount_col = next((i for i, h in enumerate(header) if "금액" in h), None)
-        amount = _amount((b.cells or [])[amount_col]) if amount_col is not None and amount_col < len(b.cells or []) else None
-        is_total = any("합계" in (c or "") for c in (b.cells or [])[:3])
+        amount = _amount(cells[amount_col]) if amount_col is not None else None
         part = "정산합계" if is_total else ("집행내역" if amount_col is not None else (b.sheet or "표"))
         bld.add([b], f"시트 {b.sheet}" if b.sheet else "정산", part, text=f"[{part}] {text}", amount=amount)
     # 표 밖의 글(제목·메모)이 있으면 한 조각으로
