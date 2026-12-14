@@ -1,0 +1,154 @@
+"""에이전트: 근거 충분성, 인용 검증, 차단 규칙, 정합성 점검, 보드 제안, 루프(규칙 정책·가짜 LLM), 개인정보 가리기"""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace as NS
+
+import pytest
+
+from eval.run_agent import build_workspace, eval_scenarios, run_scenario
+from kgb.agent import evidence as E
+from kgb.agent.guards import MAX_STEPS, check
+from kgb.agent.llm import ClaudePolicy
+from kgb.agent.loop import run_agent
+from kgb.agent.policy import RulePolicy
+from kgb.agent.privacy import mask
+from kgb.agent.tools import RunState, search_references, update_task_board, verify_quote
+from kgb.agent.workspace import Task
+
+
+@pytest.fixture(scope="module")
+def ws_all():
+    return build_workspace("2026-12-08", ["*"], [])
+
+
+def test_mask_hides_personal_data():
+    s = "연락처 010-1234-5678, 메일 kim.min@korea.ac.kr, 학번 2024123456, 계좌 110-123-456789, 이름: 김민수"
+    m = mask(s)
+    for leaked in ("010-1234-5678", "kim.min@korea.ac.kr", "2024123456", "110-123-456789", "김민수"):
+        assert leaked not in m
+    assert "11월 20일" in mask("행사는 11월 20일") and "2,400,000" in mask("2,400,000원")   # 날짜·금액은 그대로
+
+
+def test_quote_check_is_whitespace_insensitive_and_rejects_made_up_text(ws_all):
+    c = next(c for c in ws_all.chunks if "가람사운드(220만원) 선정" in c.text)
+    assert verify_quote(ws_all, c.chunk_id, "가람사운드 (220만원)  선정")
+    assert not verify_quote(ws_all, c.chunk_id, "누리음향(260만원) 선정")
+
+
+def test_gate_blocks_question_whose_key_noun_is_absent(ws_all):
+    st = RunState({"type": "question", "text": "축제 무대 공연 라인업은 누구야?", "project": "가을축제"})
+    search_references(ws_all, st, "축제 무대 공연 라인업은 누구야?", "가을축제")
+    assert not st.sufficiency.ok and "라인업" in st.sufficiency.missing_terms
+
+
+def test_gate_requires_the_asked_form_of_answer(ws_all):
+    # 관련 기록(잔액 보고 업무 지시)은 있지만 금액이 없다 → 충분하지 않음, 미정 근거로 남긴다
+    st = RunState({"type": "question", "text": "지금 학생회비 잔액이 얼마 남았어?", "project": ""})
+    search_references(ws_all, st, "지금 학생회비 잔액이 얼마 남았어?", "")
+    assert not st.sufficiency.ok and "금액" in st.sufficiency.reason
+    assert st.sufficiency.pending
+
+
+def test_guard_blocks_recommend_without_evidence_and_with_fabricated_quote(ws_all):
+    st = RunState({"type": "question", "text": "견적은 몇 곳?", "project": ""})
+    item = {"items": [{"text": "견적 3곳", "evidence": []}]}
+    assert "근거 부족" in check("recommend", item, st, ws_all)
+    search_references(ws_all, st, "100만원 넘는 외부 용역은 견적을 몇 곳 받아야 해?", "")
+    assert st.sufficiency.ok
+    assert "근거가 없음" in check("recommend", item, st, ws_all)
+    cid = next(iter(st.seen))
+    fake = {"items": [{"text": "x", "evidence": [{"chunk_id": cid, "quote": "자료에 없는 문장을 지어냄"}]}]}
+    assert "원문에 없음" in check("recommend", fake, st, ws_all)
+    unseen = next(c.chunk_id for c in ws_all.chunks if c.chunk_id not in st.seen)
+    assert "확인한 자료가 아님" in check("recommend", {"items": [{"text": "x", "evidence": [{"chunk_id": unseen, "quote": "x"}]}]}, st, ws_all)
+
+
+def test_guard_blocks_repeat_and_non_terminal_last_step(ws_all):
+    st = RunState({"type": "question", "text": "q", "project": ""})
+    st.steps.append({"action": "search_references", "args": {"query": "q", "project": ""}, "status": "ok"})
+    assert "반복" in check("search_references", {"query": "q", "project": ""}, st, ws_all)
+    st.steps = [{"action": "abstain", "args": {}, "status": "blocked"}] * (MAX_STEPS - 1)
+    assert "마지막 스텝" in check("check_consistency", {"project": "가을축제"}, st, ws_all)
+    assert check("abstain", {"message": "m"}, st, ws_all) is None
+
+
+def test_board_changes_are_proposals_only(ws_all):
+    ws = build_workspace("2026-11-07", ["가을축제/*"], [{"title": "배치도", "department": "집행국", "due": "2026-11-24", "project": "가을축제"}])
+    before = [t.as_dict() for t in ws.board]
+    st = RunState({"type": "upload", "file": "x"})
+    t = ws.board[0]
+    r = update_task_board(ws, st, [{"op": "update", "task_id": t.id, "title": t.title, "department": "집행국", "due": "2026-11-17", "source_chunk_id": ""},
+                                   {"op": "add", "task_id": "", "title": "출처 없는 일", "department": "기획국", "due": "", "source_chunk_id": "없는조각#1"}])
+    assert [x.as_dict() for x in ws.board] == before                 # 보드는 그대로
+    assert len(r.data["proposed"]) == 1 and r.data["proposed"][0]["status"] == "pending_approval"
+    assert len(r.data["rejected"]) == 1                              # 근거 없는 추가는 제안조차 안 됨
+
+
+def test_consistency_findings_on_festival(ws_all):
+    from kgb.agent.checks import check_project
+    found = {f.kind: f for f in check_project(ws_all.chunks, [], "가을축제", ws_all.today, ws_all.retriever.index)}
+    assert "no_receipt" in found and "412,000" in found["no_receipt"].message
+    over = [f for f in check_project(ws_all.chunks, [], "가을축제", ws_all.today) if f.kind == "overspend" and "무대" in f.message]
+    assert over and "10% 이내" in over[0].message                     # 9.1%: 변경 품의 대상 아님 (세칙 제5조)
+    assert "pumui_late" in found and "10/30" in found["pumui_late"].message   # 11/20 - 21일, 실제 송부 11/05
+    assert "danunwi_ok" in found                                      # 공통으로 배정된 단운위 결과 보고도 찾는다
+    for f in found.values():                                          # 모든 지적에 근거가 있고 인용이 원문과 맞다
+        assert f.evidence and all(verify_quote(ws_all, c, q) for c, q in f.evidence if not c.startswith("board:"))
+
+
+def test_snack_settlement_within_budget():
+    ws = build_workspace("2026-12-07", ["간식나눔/*"], [])
+    from kgb.agent.checks import check_project
+    from eval.corpus import DEMO
+    ws.add_file(DEMO / "files" / "정산_꿀잠키트.xlsx")
+    ws.assign_file("정산_꿀잠키트.xlsx")
+    kinds = {f.kind: f for f in check_project(ws.chunks, [], "간식나눔", ws.today)}
+    assert "total_ok" in kinds and "478,500" in kinds["total_ok"].message
+    assert "total_over" not in kinds and "no_receipt" not in kinds
+
+
+def test_rule_policy_scenarios_meet_ac4():
+    lines: list[str] = []
+    res = eval_scenarios(lines, live=False)
+    assert min(res["scores"]) >= 8                                    # AC4: 10개 중 8개 이상
+
+
+def test_every_recommendation_is_grounded():
+    import json as _j
+    from eval.run_agent import SCENARIOS
+    for sc in _j.loads(SCENARIOS.read_text(encoding="utf-8"))["scenarios"]:
+        r = run_scenario(sc, RulePolicy())
+        if r["terminal"] == "recommend":
+            for it in r["final"]["items"]:
+                assert it["evidence"] and all(e["file"] and e["location"] and e["quote"] for e in it["evidence"])
+
+
+# ── 가짜 Anthropic 클라이언트로 LLM 정책 경로 확인 (키·네트워크 없이) ─────────────────────
+class FakeClient:
+    def __init__(self, script):
+        self.script, self.sent = list(script), []
+        self.beta = NS(messages=NS(create=self._create))
+
+    def _create(self, **kw):
+        self.sent.append(json.loads(json.dumps(kw["messages"], default=lambda o: getattr(o, "__dict__", str(o)))))
+        name, args = self.script.pop(0)
+        block = NS(type="tool_use", name=name, input=args, id=f"tu_{len(self.sent)}")
+        return NS(content=[block], stop_reason="tool_use", usage=NS(input_tokens=1, output_tokens=1))
+
+
+def test_llm_policy_loop_with_fake_client_masks_and_feeds_back_blocks(ws_all):
+    ws_all.board = [Task("연락처 010-9999-8888 로 전화", "사무국", "2026-12-20", "todo", "가을축제")]
+    client = FakeClient([
+        ("recommend", {"items": [{"text": "x", "evidence": []}], "reason": "바로 추천"}),        # 차단돼야 함
+        ("search_references", {"query": "축제 무대 공연 라인업은 누구야?", "project": "가을축제", "reason": "근거 찾기"}),
+        ("abstain", {"message": "라인업 자료 없음", "reason": "근거 부족"}),
+    ])
+    pol = ClaudePolicy(client=client)
+    st = run_agent(ws_all, {"type": "question", "project": "가을축제", "text": "축제 무대 공연 라인업은 누구야?"}, pol)
+    ws_all.board = []
+    assert [s["status"] for s in st.steps] == ["blocked", "ok", "ok"] and st.final["type"] == "abstain"
+    sent = json.dumps(client.sent, ensure_ascii=False)
+    assert "010-9999-8888" not in sent                               # 관찰에 든 전화번호는 가려서 보냈다
+    second_turn = client.sent[1][-1]["content"]
+    assert second_turn[0]["type"] == "tool_result" and second_turn[0]["is_error"] is True
