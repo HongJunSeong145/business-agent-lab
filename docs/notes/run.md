@@ -52,6 +52,10 @@ KGB_TODAY=2026-11-18 python -m kgb.web.seed --demo --reset
 ```bash
 python -m eval.run
 ```
+한 부분만: `--section retrieval` · `agent` · `task`(업무 도움 시나리오, 참고용)
+```bash
+python -m eval.run --section task
+```
 Claude 정책으로 AC3·AC4 (키가 있는 PC 에서, 3회 반복). 결과의 집계 표만 `docs/acceptance_results.md` 에 옮김
 ```bash
 ANTHROPIC_API_KEY=... python -m eval.run --live --repeat 3
