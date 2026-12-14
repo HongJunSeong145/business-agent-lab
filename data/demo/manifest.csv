@@ -1,0 +1,16 @@
+source,output,project,doc_type,doc_date,term
+m09_lecture.md,files/제9차_정기회의록_20260929.pdf,취업특강,minutes,2026-09-29,9
+m10_festival_kickoff.md,files/제10차_정기회의록_20261013.docx,가을축제,minutes,2026-10-13,9
+m12_festival_vendor.md,files/제12차_정기회의록_20261027.pdf,가을축제,minutes,2026-10-27,9
+m13_festival_change.md,files/제13차_임시회의록_20261106.hwpx,가을축제,minutes,2026-11-06,9
+m14_snack.md,files/제14차_정기회의록_20261117.docx,간식나눔,minutes,2026-11-17,9
+m15_ot.md,files/제15차_정기회의록_20261124.txt,사전설명회,minutes,2026-11-24,9
+p_festival_plan.md,files/기획안_가을축제_온새미로_v2.pdf,가을축제,plan,2026-11-09,9
+p_snack_plan.md,files/기획안_꿀잠키트.docx,간식나눔,plan,2026-11-20,9
+p_lecture_plan.md,files/기획안_취업특강.hwpx,취업특강,plan,2026-10-08,9
+s_festival_settlement.md,files/정산_가을축제.xlsx,가을축제,settlement,2026-11-30,9
+s_snack_settlement.md,files/정산_꿀잠키트.xlsx,간식나눔,settlement,2026-12-07,9
+s_lecture_settlement.md,files/정산_취업특강.xlsx,취업특강,settlement,2026-11-16,9
+r_lecture_result.md,files/결과보고서_취업특강.docx,취업특강,report,2026-11-19,9
+r_prev_festival_result.md,files/결과보고서_2025가을축제_제8대.pdf,가을축제,report,2025-12-02,8
+rule_finance.md,files/재정운영세칙_발췌.docx,공통,rule,2026-03-01,9
