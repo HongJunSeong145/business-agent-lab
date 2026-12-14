@@ -22,7 +22,7 @@
     <h2 class="h3">{{ label }}</h2>
     {% for t in tasks if t.status == st %}
     <div class="card task {{ 'overdue' if st != 'done' and t.due and t.due < today.isoformat() }}">
-      <div>{{ t.title }}</div>
+      <a href="/tasks/{{ t.id }}">{{ t.title }}</a>
       <div class="muted small">{{ t.department }}{% if t.project %} · {{ t.project }}{% endif %}{% if t.due %} · {{ t.due }}{% endif %}</div>
       <form method="post" action="/tasks/{{ t.id }}/status" class="inline">
         <select name="status" onchange="this.form.submit()" aria-label="상태">

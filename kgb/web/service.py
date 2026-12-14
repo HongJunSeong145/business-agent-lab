@@ -6,6 +6,7 @@
     - 업로드·질문을 에이전트에 넣고, 결정 기록·최종 결과·보드 변경 제안을 DB 에 저장한다
     - 제안 승인/거절을 업무 보드에 반영한다 (보드는 여기서만 바뀐다)
     - 홈 화면 데이터(사업 진행, 이번 주 할 일, 최근 추천, 작업 기록)를 모은다
+    - 국서별 업무 공간: 국서의 업무를 (사업, 진행 단계)로 묶고, 업무 화면에 출처 근거와 그 업무의 에이전트 실행을 붙인다
 입력: SQLAlchemy 세션, 트리거
 출력: AgentRun, 화면용 dict
 """
@@ -22,10 +23,12 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from kgb.agent.checks import task_source
 from kgb.agent.loop import run_agent
+from kgb.agent.tools import evidence_card
 from kgb.agent.policy import RulePolicy
 from kgb.agent.workspace import Task, Workspace
-from kgb.groups import COMMON, DEMO_PROJECTS, assign_projects
+from kgb.groups import COMMON, DEMO_PROJECTS, STAGES, assign_projects, task_group
 from kgb.ingest.chunk import Chunk, chunk_document
 from kgb.ingest.parse import ParsedDoc, UnsupportedFormat, parse_file
 
@@ -169,6 +172,60 @@ def home_data(db: Session) -> dict:
     pending = db.scalars(select(Proposal).where(Proposal.status == "pending")).all()
     return {"today": t0, "projects": projects, "week": week, "recent": recs, "runs": runs[:8], "pending": len(pending),
             "common_docs": sum(1 for d in docs if d.project == COMMON), "unassigned": sum(1 for d in docs if not d.project)}
+
+
+# ── 국서별 업무 공간 ──────────────────────────────────────────────────────────
+DEPTS = ["기획국", "재정국", "사무국", "홍보국", "집행국"]
+
+
+def _due_state(t: TaskRow, t0: date) -> str:
+    if t.status == "done" or not t.due:
+        return ""
+    d = date.fromisoformat(t.due)
+    return "overdue" if d < t0 else "soon" if d <= t0 + timedelta(days=7) else ""
+
+
+def dept_overview(db: Session) -> list[dict]:
+    t0, tasks = today(), db.scalars(select(TaskRow)).all()
+    names = DEPTS + sorted({t.department for t in tasks} - set(DEPTS))   # 회장단 등 다른 담당도 업무가 있으면 보인다
+    out = []
+    for name in names:
+        mine = [t for t in tasks if t.department == name]
+        states = Counter(_due_state(t, t0) for t in mine)
+        out.append({"name": name, "open": sum(t.status != "done" for t in mine), "done": sum(t.status == "done" for t in mine),
+                    "overdue": states["overdue"], "soon": states["soon"]})
+    return out
+
+
+def dept_data(db: Session, dept: str) -> dict:
+    """국서의 업무를 사업 → 진행 단계(업무 그룹 = 국서 × 단계, kgb/groups.py task_group)로 묶는다"""
+    t0 = today()
+    tasks = db.scalars(select(TaskRow).where(TaskRow.department == dept).order_by(TaskRow.due)).all()
+    groups: dict[str, dict[str, list]] = {}
+    for t in tasks:
+        _, stage = task_group(t.department, t.title)
+        groups.setdefault(t.project or "공통·사업 미정", {s: [] for s in STAGES})[stage].append(
+            {"t": t, "state": _due_state(t, t0)})
+    ids = {f"T{t.id}" for t in tasks}
+    runs = [r for r in db.scalars(select(AgentRun).order_by(AgentRun.id.desc()).limit(200))
+            if r.trigger.get("type") == "task" and r.trigger.get("task_id") in ids][:6]
+    pending = [p for p in db.scalars(select(Proposal).where(Proposal.status == "pending")).all() if p.payload.get("department") == dept]
+    return {"dept": dept, "today": t0, "groups": groups, "stages": STAGES, "runs": runs, "pending": pending,
+            "open": sum(t.status != "done" for t in tasks)}
+
+
+def task_data(db: Session, tid: int) -> dict | None:
+    """업무 화면: 업무, 진행 단계, 이 업무가 나온 곳(원문 근거 카드), 이 업무로 부른 에이전트 실행"""
+    t = db.get(TaskRow, tid)
+    if t is None:
+        return None
+    ws = build_workspace(db)
+    wt = ws.task(f"T{t.id}")
+    src = task_source(ws.retriever.index, ws.chunks, wt) if wt else None
+    runs = [r for r in db.scalars(select(AgentRun).order_by(AgentRun.id.desc()).limit(200))
+            if r.trigger.get("type") == "task" and r.trigger.get("task_id") == f"T{t.id}"]
+    return {"t": t, "stage": task_group(t.department, t.title)[1], "state": _due_state(t, today()),
+            "source": evidence_card(ws, *src) if src else None, "runs": runs}
 
 
 def doc_for_chunk(db: Session, chunk_id: str) -> Document | None:

@@ -209,14 +209,47 @@ def board(request: Request, user: str = Depends(current_user), db: Session = Dep
     return page(request, "board.html", tasks=tasks, pending=pending, today=service.today())
 
 
+def _local(path: str, default: str) -> str:
+    """돌아갈 주소는 이 사이트 안의 경로만 (외부 주소로 보내는 리다이렉트 방지)"""
+    return path if path.startswith("/") and not path.startswith("//") else default
+
+
 @app.post("/tasks/{tid}/status")
-def task_status(tid: int, status: str = Form(...), user: str = Depends(current_user), db: Session = Depends(get_db)):
+def task_status(tid: int, status: str = Form(...), next: str = Form("/board"), user: str = Depends(current_user),
+                db: Session = Depends(get_db)):
     t = db.get(TaskRow, tid) or _404()
     if status not in ("todo", "doing", "done"):
         raise HTTPException(400)
     t.status = status
     db.commit()
-    return RedirectResponse("/board", status_code=303)
+    return RedirectResponse(_local(next, "/board"), status_code=303)
+
+
+# ── 국서별 업무 공간 ──
+@app.get("/depts", response_class=HTMLResponse)
+def depts(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    return page(request, "depts.html", depts=service.dept_overview(db), today=service.today())
+
+
+@app.get("/depts/{name}", response_class=HTMLResponse)
+def dept(name: str, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    return page(request, "dept.html", d=service.dept_data(db, name), depts=[x["name"] for x in service.dept_overview(db)])
+
+
+@app.get("/tasks/{tid}", response_class=HTMLResponse)
+def task_view(tid: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d = service.task_data(db, tid) or _404()
+    links = _doc_links(db, {"items": [{"evidence": [d["source"]]}]} if d["source"] else {})
+    return page(request, "task.html", d=d, links=links)
+
+
+@app.post("/tasks/{tid}/help")
+def task_help(tid: int, text: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    """업무 안에서 에이전트 부르기: 요청 문구가 없으면 '이 업무에 필요한 근거·주의점·참고 자료'"""
+    t = db.get(TaskRow, tid) or _404()
+    trig = {"type": "task", "task_id": f"T{t.id}", "text": text.strip(), "title": t.title, "department": t.department}
+    run = service.run_and_save(db, trig, user)
+    return RedirectResponse(f"/runs/{run.id}", status_code=303)
 
 
 # ── JSON API (같은 데이터) ──
@@ -226,6 +259,14 @@ def api_home(user: str = Depends(current_user), db: Session = Depends(get_db)):
     return {"today": d["today"].isoformat(), "projects": d["projects"],
             "week": [{"id": t.id, "title": t.title, "department": t.department, "due": t.due, "status": t.status} for t in d["week"]],
             "recent": [{"id": r.id, "trigger": r.trigger, "final": r.final} for r in d["recent"]]}
+
+
+@app.get("/api/depts/{name}")
+def api_dept(name: str, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d = service.dept_data(db, name)
+    return {"dept": name, "open": d["open"],
+            "groups": {p: {s: [{"id": x["t"].id, "title": x["t"].title, "due": x["t"].due, "status": x["t"].status, "state": x["state"]}
+                               for x in xs] for s, xs in g.items()} for p, g in d["groups"].items()}}
 
 
 @app.get("/api/runs/{rid}")

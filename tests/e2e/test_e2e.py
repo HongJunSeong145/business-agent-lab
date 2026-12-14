@@ -3,7 +3,8 @@
 
 하는 일: 임시 DB 로 실제 서버(uvicorn)를 띄우고 시연 흐름을 그대로 클릭한다.
     데스크톱(1440): 로그인 → 회의록 업로드 → 에이전트 작업 기록 → 추천 + 근거 카드 → 근거 클릭 시 원문 하이라이트 → 피드백
-    휴대폰(390): 같은 계정으로 로그인 → 데스크톱에서 올린 자료·추천이 보인다 (AC5)
+    국서별 업무 공간: 집행국 → 업무 → 도움 요청 → 기한 조정 제안 승인 → 업무 기한이 바뀜
+    휴대폰(390): 같은 계정으로 로그인 → 데스크톱에서 올린 자료·추천이 보인다 (AC5), 국서 공간에서 업무에 질문
 입력: data/demo/files 의 가상 자료
 출력: tests/screenshots/*.png (1440·390)
 """
@@ -137,10 +138,29 @@ def test_desktop_then_phone(server, browser):
     expect(page.get_by_test_id("recommendation").first).to_contain_text("푸드트럭")
     expect(page.get_by_test_id("agent-log")).to_contain_text("정합성 점검")
     shot(page, "1440_question.png")
+
+    # 국서별 업무 공간 → 업무 → 에이전트에게 도움 요청 → 기한 조정은 승인해야 반영
+    page.goto(server + "/depts")
+    page.get_by_test_id("dept-집행국").click()
+    page.wait_for_url("**/depts/*")
+    expect(page.get_by_test_id("dept-project").first).to_contain_text("기한 지남")      # 전기 사용량 확인(11/10)
+    shot(page, "1440_dept.png")
+    page.get_by_test_id("task-link").filter(has_text="배치도").click()
+    page.wait_for_url("**/tasks/*")
+    task_url = page.url
+    expect(page.get_by_test_id("task-source")).to_contain_text("11. 17 | 푸드트럭·부스 배치도 확정")
+    page.get_by_test_id("task-help-submit").click()
+    page.wait_for_url("**/runs/*")
+    expect(page.get_by_test_id("recommendation").first).to_contain_text("행사일 11/20보다 늦음")
+    expect(page.get_by_test_id("agent-log")).to_contain_text("보드 변경 제안")
+    shot(page, "1440_task_help.png")
+    page.goto(task_url)
+    expect(page.locator("body")).to_contain_text("기한 2026-11-24")                     # 승인 전: 그대로
+    page.go_back()
     page.get_by_test_id("approve").first.click()
-    page.goto(server + "/board")
-    expect(page.locator("body")).to_contain_text("푸드트럭")
-    assert "2026-11-24" not in page.locator("body").inner_text().split("푸드트럭", 1)[1][:80]
+    page.goto(task_url)
+    expect(page.locator("body")).to_contain_text("기한 2026-11-18")                     # 승인 후: 오늘로 앞당김
+    expect(page.get_by_test_id("task-runs")).to_contain_text("업무 전체 도움 요청")
     ctx.close()
 
     # ── 휴대폰 390, 같은 계정 (AC5) ──
@@ -166,4 +186,19 @@ def test_desktop_then_phone(server, browser):
     m.get_by_test_id("recommendation").first.get_by_test_id("evidence-link").first.click()
     expect(m.get_by_test_id("highlight").first).to_be_visible()
     shot(m, "390_source.png", full=False)
+
+    # 휴대폰에서도 국서 공간 → 업무 → 도움 요청 (요청 문구 있음)
+    m.goto(server + "/depts")
+    m.get_by_test_id("dept-재정국").click()
+    m.wait_for_url("**/depts/*")
+    assert m.evaluate("document.documentElement.scrollWidth") <= 390, "가로 스크롤 생김"
+    shot(m, "390_dept.png", full=False)
+    m.get_by_test_id("task-link").filter(has_text="정산").click()
+    m.wait_for_url("**/tasks/*")
+    m.get_by_test_id("task-help-input").fill("정산서는 언제까지 내야 해?")
+    m.get_by_test_id("task-help-submit").click()
+    m.wait_for_url("**/runs/*")
+    expect(m.get_by_test_id("recommendation").first).to_be_visible()
+    assert m.evaluate("document.documentElement.scrollWidth") <= 390, "가로 스크롤 생김"
+    shot(m, "390_task_help.png", full=False)
     phone.close()

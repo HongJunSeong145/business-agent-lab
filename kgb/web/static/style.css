@@ -91,7 +91,17 @@ button.link { border: 0; background: none; color: var(--muted); cursor: pointer;
 .login form { display: flex; flex-direction: column; gap: 10px; }
 .login label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 /* 휴대폰 */
+/* 국서별 업무 공간 */
+.dept-card { text-decoration: none; color: inherit; } .dept-card:hover { background: var(--soft); }
+.stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.stage { display: flex; flex-direction: column; gap: 6px; }
+.task-link { display: flex; flex-direction: column; gap: 2px; text-decoration: none; color: inherit; padding: 10px 12px; }
+.task-link:hover { background: var(--soft); } .task-link.overdue { border-color: var(--warn); }
+.task-link.is-done span:first-child { text-decoration: line-through; color: var(--muted); }
+.wrap { flex-wrap: wrap; }
+
 @media (max-width: 640px) {
+  .stages { grid-template-columns: 1fr; gap: 4px; } .stage h3 { margin-top: 8px; } .stage.empty { display: none; }
   .page { padding: 16px 16px 88px; }
   .topbar { padding: 10px 16px; } .topnav { display: none; }
   .h1 { font-size: 22px; }
@@ -100,7 +110,7 @@ button.link { border: 0; background: none; color: var(--muted); cursor: pointer;
   .trace { position: static; max-height: none; }
   .tabbar { display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 5; background: #fff; border-top: 1px solid var(--line);
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); justify-content: space-around; }
-  .tabbar a { font-size: 13px; padding: 6px 12px; } .tabbar a.on { color: var(--fg); font-weight: 650; }
+  .tabbar a { font-size: 13px; padding: 6px 8px; } .tabbar a.on { color: var(--fg); font-weight: 650; }
   .table thead { display: none; } .table tr { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .table td { border: 0; padding: 0; } .table td:first-child { grid-column: 1 / -1; font-weight: 500; }
 }

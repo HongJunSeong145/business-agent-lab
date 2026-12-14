@@ -14,7 +14,7 @@
 {%- endmacro %}
 
 {% macro trigger_label(t) -%}
-{% if t.type == 'upload' %}업로드 · {{ t.file }}{% else %}질문{% if t.project %} · {{ t.project }}{% endif %} · “{{ t.text }}”{% endif %}
+{% if t.type == 'upload' %}업로드 · {{ t.file }}{% elif t.type == 'task' %}업무 · [{{ t.department }}] {{ t.title }}{% if t.text %} · “{{ t.text }}”{% endif %}{% else %}질문{% if t.project %} · {{ t.project }}{% endif %} · “{{ t.text }}”{% endif %}
 {%- endmacro %}
 
 {% macro final_badge(f) -%}

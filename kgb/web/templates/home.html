@@ -44,7 +44,7 @@
     {% for t in d.week %}
     <li class="{{ 'overdue' if t.due < d.today.isoformat() }}">
       <span class="due">{{ t.due[5:].replace('-', '/') }}</span>
-      <span>{{ t.title }}</span>
+      <a href="/tasks/{{ t.id }}">{{ t.title }}</a>
       <span class="muted small">{{ t.department }}{% if t.project %} · {{ t.project }}{% endif %}{% if t.due < d.today.isoformat() %} · 기한 지남{% endif %}</span>
     </li>
     {% else %}<li class="muted">7일 안에 마감인 업무가 없습니다.</li>{% endfor %}

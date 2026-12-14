@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "macros.html" import evidence_card, trigger_label, final_badge %}
+{% set t = d.t %}
+{% block title %}{{ t.title }} · KGB_Agent{% endblock %}
+{% block body %}
+<p class="muted small"><a href="/depts/{{ t.department | urlencode }}">← {{ t.department }}</a> · 업무 T{{ t.id }}</p>
+<h1 class="h1">{{ t.title }}</h1>
+<p class="row wrap small">
+  <span class="pill">{{ t.department }}</span>
+  <span class="pill">{{ t.project or '공통·사업 미정' }}</span>
+  <span class="pill">단계: {{ d.stage }}</span>
+  {% if t.due %}<span class="pill {{ 'warn-pill' if d.state == 'overdue' }}">기한 {{ t.due }}{% if d.state == 'overdue' %} · 지남{% elif d.state == 'soon' %} · 이번 주{% endif %}</span>{% endif %}
+  <form method="post" action="/tasks/{{ t.id }}/status" class="inline">
+    <input type="hidden" name="next" value="/tasks/{{ t.id }}">
+    <select name="status" onchange="this.form.submit()" aria-label="상태" data-testid="task-status">
+      {% for s2, l2 in [('todo', '할 일'), ('doing', '진행 중'), ('done', '완료')] %}<option value="{{ s2 }}" {{ 'selected' if s2 == t.status }}>{{ l2 }}</option>{% endfor %}
+    </select>
+  </form>
+</p>
+
+<div class="two">
+<section>
+  <h2 class="h2">이 업무가 나온 곳</h2>
+  {% if d.source %}
+    <div data-testid="task-source">{{ evidence_card(d.source, links) }}</div>
+  {% else %}
+    <p class="muted small">회의 결정·업무 지시·기획안 일정에서 이 업무의 출처를 찾지 못했습니다.</p>
+  {% endif %}
+
+  <h2 class="h2">에이전트에게 도움 요청</h2>
+  <form class="card action" method="post" action="/tasks/{{ t.id }}/help" data-busy="근거를 찾는 중…" data-testid="task-help">
+    <p class="muted small">비워 두고 보내면 이 업무에 필요한 근거·주의점(기한, 품의, 정산 규칙)·참고 자료를 찾아 줍니다.
+      자료에 근거가 없으면 지어내지 않고 답하지 않거나 필요한 자료를 요청합니다.</p>
+    <input name="text" placeholder="예: 견적은 몇 군데 받아야 해? (비워 두면 이 업무 전체)" data-testid="task-help-input">
+    <button class="btn primary" data-testid="task-help-submit">레퍼런스·주의점 찾기</button>
+  </form>
+</section>
+
+<section>
+  <h2 class="h2">이 업무의 에이전트 기록</h2>
+  <ul class="list" data-testid="task-runs">
+    {% for r in d.runs %}
+    <li><a href="/runs/{{ r.id }}">{{ ('“' ~ r.trigger.text ~ '”') if r.trigger.text else '업무 전체 도움 요청' }}</a>
+      <span class="muted small">{{ r.created_at.strftime('%m/%d %H:%M') }} · {{ r.steps | length }}스텝</span> {{ final_badge(r.final) }}</li>
+    {% else %}<li class="muted">아직 없습니다.</li>{% endfor %}
+  </ul>
+</section>
+</div>
+{% endblock %}

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "macros.html" import trigger_label, final_badge %}
+{% block title %}{{ d.dept }} · KGB_Agent{% endblock %}
+{% block body %}
+<p class="muted small"><a href="/depts">← 국서</a>
+  {% for n in depts %}{% if n != d.dept %} · <a href="/depts/{{ n | urlencode }}">{{ n }}</a>{% endif %}{% endfor %}</p>
+<h1 class="h1">{{ d.dept }} <span class="muted small">진행 중 {{ d.open }}건 · {{ d.today.strftime('%m/%d') }} 기준</span></h1>
+
+{% if d.pending %}
+<section>
+  <h2 class="h2">승인 대기 제안 <span class="pill warn-pill">{{ d.pending | length }}</span></h2>
+  <ul class="list">
+    {% for p in d.pending %}{% set x = p.payload %}
+    <li class="proposal"><span class="pill">{{ '추가' if x.op == 'add' else '기한 변경' }}</span>
+      <span>{{ x.title }}{% if x.due %} · {{ x.due }}{% endif %}</span>
+      <a class="small" href="/runs/{{ p.run_id }}">근거</a>
+      <form method="post" action="/proposals/{{ p.id }}/approve"><button class="btn small primary">승인</button></form>
+      <form method="post" action="/proposals/{{ p.id }}/reject"><button class="btn small">거절</button></form>
+    </li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% for project, stages in d.groups.items() %}
+<section data-testid="dept-project">
+  <h2 class="h2">{{ project }}</h2>
+  <div class="stages">
+    {% for s in d.stages %}
+    <div class="stage {{ 'empty' if not stages[s] }}">
+      <h3 class="h3 muted">{{ s }}</h3>
+      {% for x in stages[s] %}{% set t = x.t %}
+      <a class="card task-link {{ x.state }} {{ 'is-done' if t.status == 'done' }}" href="/tasks/{{ t.id }}" data-testid="task-link">
+        <span>{{ t.title }}</span>
+        <span class="muted small">{% if t.due %}{{ t.due[5:].replace('-', '/') }}{% endif %}
+          · {{ {'todo': '할 일', 'doing': '진행 중', 'done': '완료'}[t.status] }}
+          {% if x.state == 'overdue' %}<span class="warn">· 기한 지남</span>{% elif x.state == 'soon' %}· 이번 주{% endif %}</span>
+      </a>
+      {% else %}<p class="muted small">—</p>{% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% else %}
+<p class="muted">맡은 업무가 없습니다. 회의록을 올리면 에이전트가 국서별 할 일을 뽑아 제안합니다.</p>
+{% endfor %}
+
+{% if d.runs %}
+<section>
+  <h2 class="h2">이 국서 업무에서 부른 에이전트</h2>
+  <ul class="list">
+    {% for r in d.runs %}
+    <li><a href="/runs/{{ r.id }}">{{ trigger_label(r.trigger) }}</a>
+      <span class="muted small">{{ r.created_at.strftime('%m/%d %H:%M') }}</span> {{ final_badge(r.final) }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

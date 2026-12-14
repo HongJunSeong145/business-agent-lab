@@ -101,3 +101,43 @@ def test_api_home_shows_week_and_runs(client):
     upload(client, "제14차_정기회의록_20261117.docx")
     home = client.get("/api/home").json()
     assert home["recent"] and home["projects"]
+
+
+def _task_id(title):
+    from sqlalchemy import select
+    from kgb.web.db import SessionLocal, TaskRow
+    with SessionLocal() as db:
+        return db.scalar(select(TaskRow.id).where(TaskRow.title == title))
+
+
+def test_department_workspace_groups_tasks_by_project_and_stage(client):
+    login(client)
+    page = client.get("/depts")
+    assert all(f'data-testid="dept-{d}"' in page.text for d in ("기획국", "재정국", "사무국", "홍보국", "집행국"))
+    g = client.get("/api/depts/재정국").json()["groups"]
+    assert [t["title"] for t in g["가을축제"]["정산"]] == ["정산 완료 및 결과보고서 제출"]
+    g = client.get("/api/depts/집행국").json()["groups"]["가을축제"]
+    assert any(t["state"] == "overdue" for t in g["준비"])              # 전기 사용량 확인(11/10) 기한 지남
+
+
+def test_task_page_shows_source_and_help_runs_agent_on_that_task(client):
+    login(client)
+    tid = _task_id("푸드트럭·부스 배치도 확정")
+    page = client.get(f"/tasks/{tid}")
+    assert 'data-testid="task-source"' in page.text and "11. 17 | 푸드트럭·부스 배치도 확정" in page.text
+    r = client.post(f"/tasks/{tid}/help", data={"text": ""}, follow_redirects=False)
+    run = client.get(r.headers["location"].replace("/runs/", "/api/runs/")).json()
+    assert run["trigger"]["type"] == "task" and run["final"]["type"] == "recommend"
+    assert "update_task_board" in [s["action"] for s in run["steps"]]   # 행사 뒤 기한 → 기한 조정 제안
+    assert "업무 전체 도움 요청" in client.get(f"/tasks/{tid}").text     # 업무 화면에 기록이 남음
+    r = client.post(f"/tasks/{tid}/help", data={"text": "무대 공연 라인업은 누구야?"}, follow_redirects=False)
+    assert client.get(r.headers["location"].replace("/runs/", "/api/runs/")).json()["final"]["type"] == "abstain"
+
+
+def test_status_change_redirect_stays_on_site(client):
+    login(client)
+    tid = _task_id("음향 리허설")
+    r = client.post(f"/tasks/{tid}/status", data={"status": "doing", "next": "https://evil.example/x"}, follow_redirects=False)
+    assert r.headers["location"] == "/board"
+    r = client.post(f"/tasks/{tid}/status", data={"status": "done", "next": f"/tasks/{tid}"}, follow_redirects=False)
+    assert r.headers["location"] == f"/tasks/{tid}"
