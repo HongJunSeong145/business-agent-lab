@@ -203,6 +203,14 @@ def test_task_source_must_be_same_department():
     assert "재정국" in src and "홍보국" not in src
 
 
+def test_task_source_found_in_common_agenda():
+    """사업 이름 없는 안건(제12차 '푸드트럭 섭외에 관한 건')은 공통으로 배정됨 → 출처 찾기는 공통도 본다"""
+    ws, st = _task_run("2026-11-18", [{"title": "푸드트럭 전기 사용량 확인·발전기 대여 검토", "department": "집행국",
+                                       "due": "2026-11-10", "project": "가을축제"}])
+    assert st.task_source and st.task_source.startswith("제12차")
+    assert any("3kW" in it["text"] for it in st.final["items"])     # 전 기수 결과보고서의 교훈을 참고로 찾음
+
+
 def test_task_without_text_is_not_treated_as_question():
     """요청 없이 연 '학생회비 잔액 보고' 업무 → 담당자에게 그 보고 결과를 요구하지 않고 업무가 나온 결정을 보여 줌"""
     ws, st = _task_run("2026-11-25", [{"title": "학생회비 잔액 보고", "department": "재정국", "due": "2026-12-01", "project": None}])

@@ -42,10 +42,13 @@ class Finding:
     message: str
     evidence: list[tuple[str, str]]     # (chunk_id, 원문 인용)
     board: dict | None = None           # 보드 변경 제안 (update_task_board 가 쓴다)
+    same_as_board: bool = False         # 보드에 이미 있는 업무의 마감: 사업 전체 추천에선 빼고, 그 업무 화면에선 근거로 씀
 
     def as_dict(self) -> dict:
         d = {"kind": self.kind, "severity": self.severity, "message": self.message,
              "evidence": [{"chunk_id": c, "quote": q} for c, q in self.evidence]}
+        if self.same_as_board:
+            d["same_as_board"] = True
         if self.board:
             d["board_change"] = self.board
         return d
@@ -185,7 +188,8 @@ def find_source(index, chunks: list[Chunk], project: str, title: str, department
     줄에 국서 이름이 적혀 있는데 담당 국서가 아니면 출처가 아니다 ('축제 정산서 제출'(재정국)이 '홍보국 | 축제 포스터 시안 제출'에 걸리던 문제)"""
     want = set(re.findall(r"[가-힣A-Za-z0-9]{2,}", title))
     best, best_s = None, 0.0
-    for c in (project_chunks(chunks, project) if project else chunks):   # 사업 없는 업무(공통)는 전체에서
+    # 사업 자료 + 공통(사업 이름이 없는 안건은 공통으로 배정됨, 예: 제12차 '푸드트럭 섭외에 관한 건'). 사업 없는 업무는 전체에서
+    for c in (project_chunks(chunks, project, include_common=True) if project else chunks):
         if c.part not in ("결정", "업무지시", "일정"):
             continue
         for ln in lines_of(c.text):
@@ -221,9 +225,13 @@ TASK_TOPICS = [
 
 
 def findings_for_task(findings: list[Finding], title: str) -> list[Finding]:
-    """사업 전체 점검 결과 중 이 업무에 해당하는 것: 업무 이름이 나오는 지적(기한 지남·행사 뒤 마감 등) + 업무 주제에 맞는 종류"""
+    """사업 전체 점검 결과 중 이 업무에 해당하는 것: 업무 이름이 나오는 지적(기한 지남·행사 뒤 마감 등)
+    + 업무 주제에 맞는 종류 + 이 업무와 같은 마감(기획안 일정·업무 지시의 그 줄)"""
     kinds = set().union(*[k for pat, k in TASK_TOPICS if pat.search(title)]) if title else set()
-    return [f for f in findings if f"'{title}'" in f.message or f.kind in kinds]
+    words = set(re.findall(r"[가-힣]{2,}", title))
+    def same_deadline(f):
+        return f.kind == "deadline" and words and sum(w in f.message for w in words) / len(words) >= 0.5
+    return [f for f in findings if f"'{title}'" in f.message or f.kind in kinds or same_deadline(f)]
 
 
 # ── 점검 ─────────────────────────────────────────────────────────────────────
@@ -454,7 +462,9 @@ def _same_as_board(f: Finding, board: list) -> bool:
 
 def check_project(chunks: list[Chunk], board: list, project: str, today: date, index=None) -> list[Finding]:
     board_found = check_board(chunks, board, project, today, index)
-    deadlines = [f for f in check_deadlines(chunks, project, today) if not _same_as_board(f, board)]
+    deadlines = check_deadlines(chunks, project, today)
+    for f in deadlines:
+        f.same_as_board = _same_as_board(f, board)
     found = (check_budget(chunks, project) + check_receipts(chunks, project) + check_pumui(chunks, project, today)
              + check_danunwi(chunks, project) + board_found + deadlines)
     by_id = {c.chunk_id: c for c in chunks}

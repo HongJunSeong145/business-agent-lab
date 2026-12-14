@@ -130,7 +130,7 @@ class RulePolicy:
         if changes and "update_task_board" not in done:
             return Decision("update_task_board", {"changes": changes},
                             f"점검에서 보드 기한 문제 {len(changes)}건 → 고칠 기한을 보드에 제안(승인 필요)")
-        if suff.ok or (broad and state.findings):
+        if suff.ok or (broad and any(not f.same_as_board for f in state.findings)):
             return Decision("recommend", {"items": self._items(ws, state)},
                             f"근거 충분성 통과({suff.reason})" if suff.ok else "점검 결과에 근거 있는 지적이 있음")
         if suff.pending:
@@ -212,15 +212,18 @@ class RulePolicy:
                 if e.score >= SUFFICIENT_MIN and cid != src and cid in state.seen and len(refs) < 3:
                     refs.append({"text": f"참고: {e.quote} — {e.chunk.filename} · {e.chunk.location_label()}",
                                  "evidence": [{"chunk_id": cid, "quote": e.quote}]})
-        if text:
-            items += refs        # 요청에 대한 답이 먼저
-        if src:
-            items.append({"text": f"이 업무가 나온 곳: {state.seen[src]} — {ws.chunk(src).filename}",
-                          "evidence": [{"chunk_id": src, "quote": state.seen[src]}]})
-        if not text:
-            items += refs
-        items += [{"text": f.message, "evidence": [{"chunk_id": c, "quote": q} for c, q in f.evidence]}
-                  for f in mine if f.severity == "info"]
+        info = [{"text": f.message, "evidence": [{"chunk_id": c, "quote": q} for c, q in f.evidence]}
+                for f in mine if f.severity == "info"]
+        cited = {e["chunk_id"] for it in items for e in it["evidence"]}
+        source = ([{"text": f"이 업무가 나온 곳: {state.seen[src]} — {ws.chunk(src).filename}",
+                    "evidence": [{"chunk_id": src, "quote": state.seen[src]}]}]
+                  if src and src not in cited else [])          # 앞 항목의 근거로 이미 보였으면 되풀이하지 않음
+        if text and DEADLINE_Q.search(text):
+            items += info + refs + source   # 기한을 물으면 계산한 마감(예: 행사 후 14일 → 12/04)이 답
+        elif text:
+            items += refs + source + info   # 요청에 대한 근거가 먼저
+        else:
+            items += source + refs + info
         return items[:MAX_ITEMS]
 
     # ── 추천 항목 만들기 (모든 항목은 확인한 근거와 원문 인용을 가진다) ──
@@ -237,7 +240,7 @@ class RulePolicy:
                     items.append({"text": f"{e.quote} — {e.chunk.filename}", "evidence": [{"chunk_id": e.chunk.chunk_id, "quote": e.quote}]})
         proposed_from = {ws.chunk(p["source_chunk_id"]).filename for p in state.proposals
                          if p["op"] == "add" and ws.chunk(p["source_chunk_id"])}
-        info = [x for x in state.findings if x.severity == "info"
+        info = [x for x in state.findings if x.severity == "info" and not x.same_as_board   # 보드에 이미 있는 마감은 되풀이 안 함
                 # 보드 추가 제안으로 이미 보여 줄 마감은 '다가오는 마감'에서 뺀다
                 and not (x.kind == "deadline" and ws.chunk(x.evidence[0][0]) and ws.chunk(x.evidence[0][0]).filename in proposed_from)]
         for f in [x for x in state.findings if x.severity == "warn"] + info[:3]:
