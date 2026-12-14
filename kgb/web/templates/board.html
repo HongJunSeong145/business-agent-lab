@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}업무 보드 · KGB_Agent{% endblock %}
+{% block body %}
+<h1 class="h1">업무 보드</h1>
+{% if pending %}
+<section>
+  <h2 class="h2">승인 대기 제안</h2>
+  <ul class="list">
+    {% for p in pending %}{% set d = p.payload %}
+    <li class="proposal"><span class="pill">{{ '추가' if d.op == 'add' else '기한 변경' }}</span>
+      <span>[{{ d.department }}] {{ d.title }}{% if d.due %} · {{ d.due }}{% endif %}</span>
+      <a class="small" href="/runs/{{ p.run_id }}">근거</a>
+      <form method="post" action="/proposals/{{ p.id }}/approve"><button class="btn small primary">승인</button></form>
+      <form method="post" action="/proposals/{{ p.id }}/reject"><button class="btn small">거절</button></form>
+    </li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+<div class="columns">
+{% for st, label in [('todo', '할 일'), ('doing', '진행 중'), ('done', '완료')] %}
+  <section class="col">
+    <h2 class="h3">{{ label }}</h2>
+    {% for t in tasks if t.status == st %}
+    <div class="card task {{ 'overdue' if st != 'done' and t.due and t.due < today.isoformat() }}">
+      <div>{{ t.title }}</div>
+      <div class="muted small">{{ t.department }}{% if t.project %} · {{ t.project }}{% endif %}{% if t.due %} · {{ t.due }}{% endif %}</div>
+      <form method="post" action="/tasks/{{ t.id }}/status" class="inline">
+        <select name="status" onchange="this.form.submit()" aria-label="상태">
+          {% for s2, l2 in [('todo', '할 일'), ('doing', '진행 중'), ('done', '완료')] %}<option value="{{ s2 }}" {{ 'selected' if s2 == st }}>{{ l2 }}</option>{% endfor %}
+        </select>
+      </form>
+    </div>
+    {% else %}<p class="muted small">없음</p>{% endfor %}
+  </section>
+{% endfor %}
+</div>
+{% endblock %}

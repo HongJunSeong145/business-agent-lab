@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>{% block title %}KGB_Agent{% endblock %}</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{% if user %}
+<header class="topbar">
+  <a class="brand" href="/">KGB_Agent</a>
+  <nav class="topnav">
+    <a href="/" class="{{ 'on' if request.url.path == '/' }}">홈</a>
+    <a href="/docs" class="{{ 'on' if request.url.path.startswith('/docs') }}">자료</a>
+    <a href="/board" class="{{ 'on' if request.url.path.startswith('/board') }}">업무 보드</a>
+    <a href="/runs" class="{{ 'on' if request.url.path.startswith('/runs') }}">작업 기록</a>
+  </nav>
+  <form method="post" action="/logout" class="logout"><span class="muted">{{ user }}</span> <button class="link">로그아웃</button></form>
+</header>
+{% endif %}
+<main class="page">{% block body %}{% endblock %}</main>
+{% if user %}
+<nav class="tabbar" aria-label="하단 메뉴">
+  <a href="/" class="{{ 'on' if request.url.path == '/' }}">홈</a>
+  <a href="/docs" class="{{ 'on' if request.url.path.startswith('/docs') }}">자료</a>
+  <a href="/board" class="{{ 'on' if request.url.path.startswith('/board') }}">보드</a>
+  <a href="/runs" class="{{ 'on' if request.url.path.startswith('/runs') }}">기록</a>
+</nav>
+{% endif %}
+<script src="/static/app.js" defer></script>
+</body>
+</html>

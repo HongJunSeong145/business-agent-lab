@@ -66,6 +66,14 @@ class Workspace:
         self._retriever = None
         return info
 
+    def add_parsed(self, name: str, cs: list[Chunk]) -> FileInfo:
+        """이미 분할한 조각을 넣는다 (웹: DB 에 저장된 파일을 매 요청마다 다시 읽지 않도록)"""
+        self.chunks = [c for c in self.chunks if c.filename != name] + cs
+        info = FileInfo(name, cs[0].doc_type if cs else "other", cs[0].doc_date if cs else None, len(cs))
+        self.files[name] = info
+        self._retriever = None
+        return info
+
     def preload(self, paths: list[Path]) -> None:
         """미리 올려 둔 자료: 한꺼번에 넣고 사업을 배정한다 (업로드된 새 파일은 assign_group 도구가 배정)"""
         for p in paths:

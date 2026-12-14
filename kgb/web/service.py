@@ -1,0 +1,182 @@
+"""
+웹 ↔ 에이전트 연결
+
+하는 일:
+    - DB 에 저장된 파일로 에이전트 작업 공간(Workspace)을 만든다 (파싱 결과는 메모리에 캐시)
+    - 업로드·질문을 에이전트에 넣고, 결정 기록·최종 결과·보드 변경 제안을 DB 에 저장한다
+    - 제안 승인/거절을 업무 보드에 반영한다 (보드는 여기서만 바뀐다)
+    - 홈 화면 데이터(사업 진행, 이번 주 할 일, 최근 추천, 작업 기록)를 모은다
+입력: SQLAlchemy 세션, 트리거
+출력: AgentRun, 화면용 dict
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import os
+import tempfile
+from collections import Counter
+from datetime import date, timedelta
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from kgb.agent.loop import run_agent
+from kgb.agent.policy import RulePolicy
+from kgb.agent.workspace import Task, Workspace
+from kgb.groups import COMMON, DEMO_PROJECTS, assign_projects
+from kgb.ingest.chunk import Chunk, chunk_document
+from kgb.ingest.parse import ParsedDoc, UnsupportedFormat, parse_file
+
+from .db import AgentRun, AgentStep, Document, Proposal, TaskRow
+
+ALLOWED = {".pdf", ".docx", ".xlsx", ".hwpx", ".txt", ".md"}
+MAX_BYTES = 10 * 1024 * 1024
+_parsed: dict[str, tuple[ParsedDoc, list[Chunk]]] = {}
+
+
+def today() -> date:
+    v = os.environ.get("KGB_TODAY")
+    return date.fromisoformat(v) if v else date.today()
+
+
+def parse_document(doc: Document) -> tuple[ParsedDoc, list[Chunk]]:
+    key = hashlib.sha1(doc.filename.encode() + doc.content).hexdigest()
+    if key not in _parsed:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / doc.filename
+            p.write_bytes(doc.content)
+            parsed = parse_file(p)
+        _parsed[key] = (parsed, chunk_document(parsed))
+    parsed, cs = _parsed[key]
+    return parsed, [copy.copy(c) for c in cs]
+
+
+def save_upload(db: Session, filename: str, content: bytes, user: str | None) -> Document:
+    """파일을 검사·저장한다. 사업은 정하지 않는다 (에이전트의 assign_group 이 정함)"""
+    name = Path(filename).name
+    suffix = Path(name).suffix.lower()
+    if suffix == ".hwp":
+        raise UnsupportedFormat("HWP(구 형식)는 읽을 수 없습니다. 한글에서 '다른 이름으로 저장 → HWPX' 또는 PDF로 바꿔 올려 주세요.")
+    if suffix not in ALLOWED:
+        raise UnsupportedFormat(f"지원하지 않는 형식입니다({suffix}). PDF, DOCX, XLSX, HWPX, TXT 를 올려 주세요.")
+    if len(content) > MAX_BYTES:
+        raise UnsupportedFormat("10MB 보다 큰 파일은 올릴 수 없습니다.")
+    doc = db.scalar(select(Document).where(Document.filename == name)) or Document(filename=name)
+    doc.content, doc.uploaded_by, doc.project = content, user, None
+    _, cs = parse_document(doc)          # 읽을 수 있는지 먼저 확인
+    doc.doc_type = cs[0].doc_type if cs else "other"
+    doc.doc_date = cs[0].doc_date if cs else None
+    db.add(doc)
+    db.commit()
+    return doc
+
+
+def build_workspace(db: Session) -> Workspace:
+    rows = db.scalars(select(TaskRow)).all()
+    board = [Task(t.title, t.department, t.due, t.status, t.project, t.source, id=f"T{t.id}") for t in rows]
+    ws = Workspace(today(), DEMO_PROJECTS, board)
+    docs = db.scalars(select(Document).order_by(Document.id)).all()
+    assigned = [d for d in docs if d.project]
+    for d in assigned:
+        ws.add_parsed(d.filename, parse_document(d)[1])
+    if assigned:
+        computed = assign_projects(ws.chunks, ws.projects)   # 회의록은 안건별로 배정된다
+        for d in assigned:
+            info = ws.files[d.filename]
+            info.project, info.assign_reason = d.project, computed[d.filename].reason
+            if d.doc_type != "minutes" or computed[d.filename].project != d.project:
+                for c in ws.file_chunks(d.filename):   # 사용자가 바꾼 배정·회의록 외 문서는 DB 가 기준
+                    c.project = d.project
+    for d in docs:
+        if not d.project:
+            ws.add_parsed(d.filename, parse_document(d)[1])
+    return ws
+
+
+def make_policy():
+    if os.environ.get("KGB_POLICY", "auto") != "rule":
+        from kgb.agent.llm import ClaudePolicy, available
+        if available():
+            return ClaudePolicy()
+    return RulePolicy()
+
+
+def run_and_save(db: Session, trigger: dict, user: str | None, policy=None) -> AgentRun:
+    ws = build_workspace(db)
+    policy = policy or make_policy()
+    st = run_agent(ws, trigger, policy)
+    if trigger["type"] == "upload":
+        f = ws.files.get(trigger["file"])
+        doc = db.scalar(select(Document).where(Document.filename == trigger["file"]))
+        if doc and f and f.project and not doc.project:
+            doc.project = f.project
+    run = AgentRun(user=user, policy=policy.name, today=ws.today.isoformat(), trigger=trigger, final=st.final)
+    for s in st.steps:
+        run.steps.append(AgentStep(step=s["step"], observation=s.get("observation", ""), action=s["action"],
+                                   args=s["args"], reason=s["reason"], result=str(s["result"]), status=s["status"],
+                                   ms=s.get("ms", 0.0)))
+    db.add(run)
+    db.flush()
+    for p in st.proposals:
+        src = ws.chunk(p.get("source_chunk_id", ""))
+        task = ws.task(p.get("task_id", ""))
+        project = task.project if task else (src.project if src else None)
+        db.add(Proposal(run_id=run.id, payload={**p, "project": project}))
+    db.commit()
+    return run
+
+
+def decide_proposal(db: Session, pid: int, approve: bool, user: str | None) -> Proposal:
+    p = db.get(Proposal, pid)
+    if p is None or p.status != "pending":
+        return p
+    p.status, p.decided_by = ("approved" if approve else "rejected"), user
+    if approve:
+        d = p.payload
+        if d["op"] == "add":
+            db.add(TaskRow(title=d["title"], department=d["department"], due=d.get("due") or None,
+                           project=d.get("project"), source=d.get("source_chunk_id")))
+        elif d["op"] == "update":
+            t = db.get(TaskRow, int(d["task_id"].lstrip("T")))
+            if t:
+                t.due = d["due"] or t.due
+    db.commit()
+    return p
+
+
+# ── 화면 데이터 ───────────────────────────────────────────────────────────────
+STAGE_OF = {"plan": "준비", "minutes": "기획", "settlement": "정산", "report": "정산"}
+
+
+def home_data(db: Session) -> dict:
+    t0 = today()
+    docs = db.scalars(select(Document)).all()
+    tasks = db.scalars(select(TaskRow)).all()
+    projects = []
+    for key, name in DEMO_PROJECTS.items():
+        kinds = Counter(d.doc_type for d in docs if d.project == key)
+        mine = [t for t in tasks if t.project == key]
+        stage = "정산" if kinds.get("settlement") or kinds.get("report") else "준비" if kinds.get("plan") else "기획" if kinds else "시작 전"
+        done = sum(t.status == "done" for t in mine)
+        projects.append({"key": key, "name": name, "stage": stage, "docs": dict(kinds), "done": done, "total": len(mine),
+                         "pct": round(100 * done / len(mine)) if mine else 0})
+    week = sorted([t for t in tasks if t.status != "done" and t.due and date.fromisoformat(t.due) <= t0 + timedelta(days=7)],
+                  key=lambda t: t.due)
+    runs = db.scalars(select(AgentRun).order_by(AgentRun.id.desc()).limit(20)).all()
+    recs = [r for r in runs if r.final.get("type") == "recommend"][:4]
+    pending = db.scalars(select(Proposal).where(Proposal.status == "pending")).all()
+    return {"today": t0, "projects": projects, "week": week, "recent": recs, "runs": runs[:8], "pending": len(pending),
+            "common_docs": sum(1 for d in docs if d.project == COMMON), "unassigned": sum(1 for d in docs if not d.project)}
+
+
+def doc_for_chunk(db: Session, chunk_id: str) -> Document | None:
+    name = chunk_id.rsplit("#", 1)[0]
+    return db.scalar(select(Document).where(Document.filename == name))
+
+
+def chunk_blocks(db: Session, doc: Document, chunk_id: str | None) -> tuple[ParsedDoc, list[int], Chunk | None]:
+    parsed, cs = parse_document(doc)
+    c = next((x for x in cs if x.chunk_id == chunk_id), None)
+    return parsed, (c.block_ids if c else []), c

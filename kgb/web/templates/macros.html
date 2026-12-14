@@ -1,0 +1,22 @@
+{% macro evidence_card(e, links) -%}
+<div class="evidence">
+  <div class="ev-head">
+    <span class="ev-file">{{ e.file }}</span>
+    <span class="ev-loc">{{ e.location }}</span>
+  </div>
+  <blockquote class="ev-quote">{{ e.quote }}</blockquote>
+  {% if e.file in links %}
+  <a class="ev-open" data-testid="evidence-link" href="/docs/{{ links[e.file] }}?chunk={{ e.chunk_id | urlencode }}&q={{ e.quote | urlencode }}#hl">원문에서 보기 →</a>
+  {% elif e.chunk_id.startswith('board:') %}
+  <a class="ev-open" href="/board">업무 보드에서 보기 →</a>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{% macro trigger_label(t) -%}
+{% if t.type == 'upload' %}업로드 · {{ t.file }}{% else %}질문{% if t.project %} · {{ t.project }}{% endif %} · “{{ t.text }}”{% endif %}
+{%- endmacro %}
+
+{% macro final_badge(f) -%}
+<span class="badge b-{{ f.type }}">{{ ACTION_KO[f.type] }}</span>
+{%- endmacro %}

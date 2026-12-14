@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ doc.filename }} · KGB_Agent{% endblock %}
+{% block body %}
+<p class="muted small"><a href="/docs">← 자료</a></p>
+<h1 class="h1">{{ doc.filename }}</h1>
+<p class="muted small">{{ TYPE_KO.get(doc.doc_type, doc.doc_type) }} · {{ doc.doc_date or '날짜 없음' }} · 사업 {{ doc.project or '미배정' }} · <a href="/docs/{{ doc.id }}/raw">원본 내려받기</a></p>
+{% if chunk %}<p class="card notice small" data-testid="source-location">근거 위치: <strong>{{ chunk.location_label() }}</strong>{% if quote %} — “{{ quote }}”{% endif %}</p>{% endif %}
+<article class="source" data-testid="source">
+  {% set ns = namespace(page=None, first=True) %}
+  {% for b in parsed.blocks %}
+    {% if b.page and b.page != ns.page %}{% set ns.page = b.page %}<div class="pagemark">{{ b.page }}쪽</div>{% endif %}
+    {% set on = b.index in marked %}
+    <div class="blk k-{{ b.kind }}{{ ' hl' if on }}" id="{{ 'hl' if on and ns.first else 'b' ~ b.index }}"{% if on %} data-testid="highlight"{% endif %}>
+      {%- if b.sheet %}<span class="muted small">{{ b.sheet }}{% if b.row %} {{ b.row }}행{% endif %} </span>{% endif -%}
+      {{ b.text }}
+    </div>
+    {% if on %}{% set ns.first = False %}{% endif %}
+  {% endfor %}
+</article>
+{% endblock %}

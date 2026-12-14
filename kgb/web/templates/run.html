@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "macros.html" import evidence_card, trigger_label, final_badge %}
+{% block title %}실행 #{{ run.id }} · KGB_Agent{% endblock %}
+{% block body %}
+{% set f = run.final %}
+<p class="muted small"><a href="/">← 홈</a> · 실행 #{{ run.id }} · {{ run.created_at.strftime('%Y-%m-%d %H:%M') }} · 기준일 {{ run.today }} ·
+  정책 {{ 'Claude' if run.policy == 'llm' else '규칙 기반' }}</p>
+<h1 class="h1">{{ trigger_label(run.trigger) }}</h1>
+
+<div class="layout">
+<section class="result" data-testid="result">
+  <h2 class="h2">결과 {{ final_badge(f) }}</h2>
+  {% if f.type == 'recommend' %}
+    <ol class="recs">
+    {% for it in f["items"] %}
+      {% set i = loop.index0 %}
+      <li class="card rec-item" data-testid="recommendation">
+        <p class="rec">{{ it.text }}</p>
+        {% for e in it.evidence %}{{ evidence_card(e, links) }}{% endfor %}
+        <div class="fb" data-run="{{ run.id }}" data-item="{{ i }}">
+          {% for k, label in [('up', '👍 도움됨'), ('down', '👎 아님'), ('done', '이미 했음'), ('irrelevant', '관련 없음')] %}
+          <button type="button" class="chip {{ 'on' if feedback.get(i) == k }}" data-kind="{{ k }}" data-testid="fb-{{ k }}">{{ label }}</button>
+          {% endfor %}
+        </div>
+      </li>
+    {% endfor %}
+    </ol>
+  {% elif f.type == 'request_missing_info' %}
+    <div class="card notice">
+      <p>{{ f.message }}</p>
+      <p class="h3">필요한 자료</p>
+      <ul>{% for m in f.missing %}<li>{{ m }}</li>{% endfor %}</ul>
+      {% if f.related %}<p class="h3">관련 기록</p>{% for e in f.related %}{{ evidence_card(e, links) }}{% endfor %}{% endif %}
+    </div>
+  {% else %}
+    <div class="card notice"><p>{{ f.message }}</p><p class="muted small">근거가 없는 일반론으로 빈칸을 채우지 않습니다.</p></div>
+  {% endif %}
+
+  {% if proposals %}
+  <h2 class="h2" id="proposals">보드 변경 제안 <span class="muted small">승인해야 보드에 반영됩니다</span></h2>
+  <ul class="list">
+    {% for p in proposals %}
+    {% set d = p.payload %}
+    <li class="proposal" data-testid="proposal">
+      <span class="pill">{{ '추가' if d.op == 'add' else '기한 변경' }}</span>
+      <span>[{{ d.department }}] {{ d.title }}{% if d.due %} · {{ d.due }}{% endif %}</span>
+      {% if p.status == 'pending' %}
+      <form method="post" action="/proposals/{{ p.id }}/approve"><button class="btn small primary" data-testid="approve">승인</button></form>
+      <form method="post" action="/proposals/{{ p.id }}/reject"><button class="btn small">거절</button></form>
+      {% else %}<span class="muted small">{{ '승인됨' if p.status == 'approved' else '거절됨' }} ({{ p.decided_by }})</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<aside class="trace card" data-testid="agent-log">
+  <h2 class="h3">에이전트 작업 기록</h2>
+  <ol class="steps">
+    {% for s in run.steps %}
+    <li class="step s-{{ s.status }}">
+      <div class="row between"><strong>{{ s.step }}. {{ ACTION_KO.get(s.action, s.action) }}</strong>
+        <span class="muted small">{{ {'ok': '실행', 'blocked': '차단됨', 'forced': '종료'}[s.status] }}{% if s.ms %} · {{ '%.0f' | format(s.ms) }}ms{% endif %}</span></div>
+      <div class="small"><span class="muted">이유</span> {{ s.reason }}</div>
+      <div class="small"><span class="muted">결과</span> {{ s.result }}</div>
+      {% if s.observation %}<details class="small"><summary class="muted">관찰 보기</summary><pre>{{ s.observation }}</pre></details>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+</aside>
+</div>
+{% endblock %}

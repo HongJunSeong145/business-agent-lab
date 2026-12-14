@@ -1,0 +1,110 @@
+"""
+계정·데모 자료 넣기: python -m kgb.web.seed --user 아이디 [--demo] [--reset]
+
+하는 일:
+    - 계정을 만든다. 비밀번호는 KGB_ADMIN_PASSWORD 환경 변수에서 읽고, 없으면 무작위로 만들어 한 번만 화면에 보여 준다.
+      (비밀번호를 코드·저장소에 적지 않는다)
+    - --demo: data/demo/files 의 가상 자료를 DB 에 넣고 사업 그룹을 배정한다. 시연에서 직접 올릴 파일(--holdout)은 뺀다.
+      KGB_TODAY 이후 날짜의 자료도 뺀다(평가와 같은 기준). 업무 보드에 데모 업무 몇 개를 넣는다.
+    - --reset: 자료·보드·실행 기록을 지운다 (계정은 유지)
+입력: 명령행 인자, 환경 변수 DATABASE_URL·KGB_ADMIN_PASSWORD
+출력: DB
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import secrets
+from pathlib import Path
+
+from sqlalchemy import delete, select
+
+from kgb.groups import DEMO_PROJECTS, assign_projects
+
+from .auth import hash_password
+from .db import AgentRun, AgentStep, Document, Feedback, Proposal, SessionLocal, TaskRow, User, init_db
+from .service import parse_document, today
+
+DEMO_FILES = Path(__file__).resolve().parents[2] / "data" / "demo" / "files"
+HOLDOUT = ["제14차_정기회의록_20261117.docx", "정산_꿀잠키트.xlsx"]
+DEMO_BOARD = [
+    ("축제 포스터 시안 제출", "홍보국", "2026-11-10", "done", "가을축제"),
+    ("축제 정산서·결과보고서 제출", "재정국", "2026-12-04", "todo", "가을축제"),
+    ("부스 물품 지출 사유서 작성", "재정국", "2026-12-11", "todo", "가을축제"),
+    ("사업별 정산 현황표 공유", "재정국", "2026-12-11", "todo", None),
+    ("사전 설명회 기획안 초안", "기획국", "2026-12-08", "todo", "사전설명회"),
+]
+
+
+def ensure_user(db, username: str, password: str | None) -> str | None:
+    """비밀번호를 주면 그 값으로 맞춘다. 안 주면 새 계정일 때만 무작위로 만들고, 있는 계정은 그대로 둔다(재시작해도 안 바뀜)."""
+    shown = None
+    u = db.scalar(select(User).where(User.username == username))
+    if u and not password:
+        return None
+    if not password:
+        password = shown = secrets.token_urlsafe(10)
+    if u:
+        u.password_hash = hash_password(password)
+    else:
+        db.add(User(username=username, password_hash=hash_password(password)))
+    db.commit()
+    return shown
+
+
+def load_demo(db, holdout: list[str]) -> int:
+    docs = []
+    for p in sorted(DEMO_FILES.iterdir()):
+        if p.name in holdout or p.name.startswith("."):
+            continue
+        d = db.scalar(select(Document).where(Document.filename == p.name)) or Document(filename=p.name)
+        d.content = p.read_bytes()
+        d.uploaded_by = "seed"
+        docs.append(d)
+    chunks, kept, t0 = [], [], today().isoformat()
+    for d in docs:
+        _, cs = parse_document(d)
+        d.doc_type, d.doc_date = (cs[0].doc_type, cs[0].doc_date) if cs else ("other", None)
+        if d.doc_date and d.doc_date > t0:   # '오늘'(KGB_TODAY) 이후 날짜의 자료는 아직 없는 것으로 (평가와 같은 기준)
+            continue
+        kept.append(d)
+        chunks += cs
+    docs = kept
+    for name, a in assign_projects(chunks, DEMO_PROJECTS).items():
+        next(d for d in docs if d.filename == name).project = a.project
+    db.add_all(docs)
+    for title, dept, due, status, project in DEMO_BOARD:
+        if not db.scalar(select(TaskRow).where(TaskRow.title == title)):
+            db.add(TaskRow(title=title, department=dept, due=due, status=status, project=project))
+    db.commit()
+    return len(docs)
+
+
+def reset(db) -> None:
+    for model in (Feedback, Proposal, AgentStep, AgentRun, TaskRow, Document):
+        db.execute(delete(model))
+    db.commit()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="KGB_Agent 계정·데모 자료")
+    ap.add_argument("--user", default=os.environ.get("KGB_ADMIN_USER", "council"))
+    ap.add_argument("--demo", action="store_true")
+    ap.add_argument("--reset", action="store_true")
+    ap.add_argument("--holdout", nargs="*", default=HOLDOUT, help="데모 자료 중 넣지 않을 파일 (시연에서 직접 업로드)")
+    args = ap.parse_args(argv)
+    init_db()
+    db = SessionLocal()
+    if args.reset:
+        reset(db)
+    shown = ensure_user(db, args.user, os.environ.get("KGB_ADMIN_PASSWORD"))
+    if args.demo:
+        n = load_demo(db, args.holdout)
+        print(f"데모 자료 {n}개를 넣었습니다 (직접 올릴 파일: {', '.join(args.holdout) or '없음'}).")
+    print(f"계정: {args.user}" + (f" / 새 비밀번호: {shown}  (한 번만 표시됩니다)" if shown
+                                     else " (비밀번호: KGB_ADMIN_PASSWORD)" if os.environ.get("KGB_ADMIN_PASSWORD")
+                                     else " (기존 비밀번호 유지)"))
+
+
+if __name__ == "__main__":
+    main()
