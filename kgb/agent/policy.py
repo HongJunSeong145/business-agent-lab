@@ -224,7 +224,10 @@ class RulePolicy:
             items += refs + source + info   # 요청에 대한 근거가 먼저
         else:
             items += source + refs + info
-        return items[:MAX_ITEMS]
+        # 체크리스트에서 이미 끝낸 일은 다시 권하지 않는다 (모두 끝났으면 그대로 보여 줌 — 빈 답 대신)
+        done = {" ".join(c["text"].split()) for c in (state.trigger.get("context") or {}).get("checklist", []) if c["done"]}
+        left = [it for it in items if " ".join(it["text"].split())[:300] not in done]
+        return (left or items)[:MAX_ITEMS]
 
     # ── 추천 항목 만들기 (모든 항목은 확인한 근거와 원문 인용을 가진다) ──
     @staticmethod

@@ -39,6 +39,13 @@ def observe(ws: Workspace, state: RunState) -> str:
             + (f" · 요청: \"{text}\"" if text else " · 요청 문구 없음: 이 업무를 하는 데 필요한 근거·주의점·참고 자료"))
         src = next(((cid, q) for cid, q in state.seen.items() if state.task_source == cid), None)
         lines.append(f"이 업무가 나온 곳: {src[0]} \"{src[1]}\"" if src else "이 업무가 나온 곳: 찾지 못함")
+        ctx = t.get("context") or {}
+        if ctx.get("checklist"):
+            left_items = [c["text"] for c in ctx["checklist"] if not c["done"]]
+            lines.append(f"진행 상황: 체크리스트 {len(ctx['checklist']) - len(left_items)}/{len(ctx['checklist'])} 완료"
+                         + (" — 남은 것: " + "; ".join(left_items[:6]) if left_items else ""))
+        if ctx.get("notes"):
+            lines.append("최근 메모: " + " / ".join(f'"{n}"' for n in ctx["notes"]))
     else:
         project = t.get("project") or ""
         lines.append(f"트리거: 질문 (현재 사업: {project or '지정 안 됨'}) \"{t['text']}\"")

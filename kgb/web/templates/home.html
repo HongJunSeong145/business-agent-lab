@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import evidence_card, trigger_label, final_badge %}
+{% from "macros.html" import task_row, proposal_row, activity, bar, evidence_card, trigger_label, final_badge %}
 {% macro contact_fields(c=None, cat=None) -%}
 <div class="cform">
   <label>구분<select name="category" required>{% for k in CONTACT_CATEGORIES %}<option {{ 'selected' if (c and c.category == k) or (not c and cat == k) }}>{{ k }}</option>{% endfor %}</select></label>
@@ -11,33 +11,88 @@
 </div>
 {%- endmacro %}
 {% block body %}
-<h1 class="h1">학생회 업무 <span class="muted small">{{ d.today.strftime('%Y년 %m월 %d일') }}</span></h1>
+<div class="row between wrap">
+  <h1 class="h1">오늘 <span class="muted small">{{ d.today.strftime('%Y년 %m월 %d일') }}</span></h1>
+  {% if me %}<span class="small muted">{{ me.name }}{% if me.dept %} · {{ me.dept }}{% endif %} <a href="#me" onclick="document.getElementById('me').open=true">바꾸기</a></span>{% endif %}
+</div>
+
+<details class="card me-card" id="me" {{ 'open' if not me }}>
+  <summary>{% if me %}이 기기에서 쓰는 사람 바꾸기{% else %}<b>먼저, 누구신가요?</b> 이름과 국서를 적으면 내 국서 할 일이 먼저 보이고, 기록에 이름이 남습니다{% endif %}</summary>
+  <form method="post" action="/me" class="row wrap" data-testid="me-form">
+    <input name="name" required maxlength="20" placeholder="이름" value="{{ me.name if me }}" aria-label="이름">
+    <select name="dept" aria-label="국서">{% for n in TEAMS %}<option {{ 'selected' if me and me.dept == n }}>{{ n }}</option>{% endfor %}</select>
+    <button class="btn primary">저장</button>
+  </form>
+  <p class="muted small">계정(로그인)이 아니라 표시용 이름입니다. 이 브라우저에만 저장됩니다.</p>
+</details>
+
+<section>
+  <h2 class="h2">해야 할 일
+    <span class="muted small">{{ scope_dept or '전체 국서' }} · 끝나지 않은 업무 {{ today.open }}건</span>
+    {% if me and me.dept %}<span class="seg small">
+      <a class="{{ 'on' if scope_dept }}" href="/">내 국서</a><a class="{{ 'on' if not scope_dept }}" href="/?scope=all">전체</a></span>{% endif %}
+  </h2>
+  <div data-testid="week-tasks">
+  {% for key, name, rows in today.groups %}
+    <h3 class="h3 grp g-{{ key }}">{{ name }} <span class="muted small">{{ rows | length }}</span></h3>
+    <ul class="list tasks">{% for r in rows %}{{ task_row(r, not scope_dept) }}{% endfor %}</ul>
+  {% else %}<p class="muted">끝나지 않은 업무가 없습니다. 회의록을 올리면 에이전트가 할 일을 뽑아 제안합니다.</p>{% endfor %}
+  </div>
+  {% if today.pending %}
+  <h3 class="h3">에이전트 제안 — 승인해야 보드에 들어갑니다 <span class="pill warn-pill">{{ today.pending | length }}</span></h3>
+  <ul class="list">{% for p in today.pending[:6] %}{{ proposal_row(p, '/') }}{% endfor %}</ul>
+  {% endif %}
+</section>
 
 <section class="actions">
   <form class="card action" method="post" action="/upload" enctype="multipart/form-data" data-busy="자료를 읽고 분석하는 중…">
     <h2 class="h3">자료 올리기</h2>
-    <p class="muted small">회의록·기획안·정산서(PDF, DOCX, XLSX, HWPX). 올리면 에이전트가 할 일과 문제점을 찾아 제안합니다.</p>
+    <p class="muted small">회의록·기획안·정산서(PDF, DOCX, XLSX, HWPX). 에이전트가 사업을 정하고, 할 일·문제점을 찾아 제안합니다.</p>
     <input type="file" name="file" required accept=".pdf,.docx,.xlsx,.hwpx,.txt,.md" data-testid="upload-input">
     <button class="btn primary" data-testid="upload-submit">올리고 분석</button>
   </form>
   <form class="card action" method="post" action="/ask" data-busy="근거를 찾는 중…">
-    <h2 class="h3">물어보기</h2>
+    <h2 class="h3">에이전트에게 묻기</h2>
     <select name="project" aria-label="사업">
       <option value="">사업 전체</option>
       {% for k, v in PROJECTS.items() %}<option value="{{ k }}">{{ k }}</option>{% endfor %}
     </select>
     <input name="text" required placeholder="예: 축제 정산 마무리하려면 뭐가 남았어?" data-testid="ask-input">
     <button class="btn">질문</button>
+    <p class="muted small">특정 업무에 대한 도움은 그 업무 페이지에서 부르면 진행 상황까지 보고 답합니다.</p>
   </form>
 </section>
 
+<div class="two">
+<section>
+  <h2 class="h2">국서 현황</h2>
+  <div class="dept-status" data-testid="dept-status">
+    {% for s in status %}
+    <a class="card dstat" href="/depts/{{ s.name | urlencode }}" data-testid="status-{{ s.name }}">
+      <div class="row between"><strong>{{ s.name }}</strong>
+        <span class="small">{% if s.overdue %}<span class="pill warn-pill">지연 {{ s.overdue }}</span>{% endif %}</span></div>
+      <div class="row">{{ bar(s.pct) }}</div>
+      <div class="muted small">진행 중 {{ s.doing }} · 남음 {{ s.open }} · 완료 {{ s.done }}/{{ s.total }}</div>
+      <div class="muted small last">{% if s.last %}{{ s.last.actor }}: {{ s.last.text | truncate(28, True, '…') }} · {{ s.last.created_at | ago }}{% else %}소식 없음{% endif %}</div>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+<section>
+  <h2 class="h2">소식 <span class="muted small">모든 국서</span></h2>
+  <ul class="list feed" data-testid="feed">
+    {% for a in feed %}{{ activity(a) }}{% else %}<li class="muted">아직 소식이 없습니다. 업무를 바꾸거나 메모를 남기면 여기에 모입니다.</li>{% endfor %}
+  </ul>
+</section>
+</div>
+
+<div class="two">
 <section>
   <h2 class="h2">사업 진행</h2>
   <div class="grid">
     {% for p in d.projects %}
     <div class="card project">
       <div class="row between"><strong>{{ p.key }}</strong><span class="pill">{{ p.stage }}</span></div>
-      <div class="muted small">{{ p.name }}</div>
       <div class="muted small">{% for t, n in p.docs.items() %}{{ TYPE_KO[t] }} {{ n }}{% if not loop.last %} · {% endif %}{% else %}자료 없음{% endfor %}</div>
       <div class="bar" title="완료 {{ p.done }}/{{ p.total }}"><span style="width: {{ p.pct }}%"></span></div>
       <div class="muted small">업무 {{ p.done }}/{{ p.total }} 완료</div>
@@ -46,21 +101,6 @@
   </div>
   {% if d.unassigned %}<p class="warn small">사업이 정해지지 않은 자료 {{ d.unassigned }}개 — <a href="/docs">자료</a>에서 확인</p>{% endif %}
 </section>
-
-<div class="two">
-<section>
-  <h2 class="h2">이번 주 할 일 {% if d.pending %}<a class="pill warn-pill" href="/board">승인 대기 제안 {{ d.pending }}</a>{% endif %}</h2>
-  <ul class="list" data-testid="week-tasks">
-    {% for t in d.week %}
-    <li class="{{ 'overdue' if t.due < d.today.isoformat() }}">
-      <span class="due">{{ t.due[5:].replace('-', '/') }}</span>
-      <a href="/tasks/{{ t.id }}">{{ t.title }}</a>
-      <span class="muted small">{{ t.department }}{% if t.project %} · {{ t.project }}{% endif %}{% if t.due < d.today.isoformat() %} · 기한 지남{% endif %}</span>
-    </li>
-    {% else %}<li class="muted">7일 안에 마감인 업무가 없습니다.</li>{% endfor %}
-  </ul>
-</section>
-
 <section>
   <h2 class="h2">에이전트 작업 기록</h2>
   <ul class="list" data-testid="home-runs">
@@ -71,20 +111,6 @@
   </ul>
 </section>
 </div>
-
-<section>
-  <h2 class="h2">최근 추천</h2>
-  {% for r in d.recent %}
-  <div class="card">
-    <div class="muted small"><a href="/runs/{{ r.id }}">{{ trigger_label(r.trigger) }}</a></div>
-    {% for it in r.final["items"][:2] %}
-      <p class="rec">{{ it.text }}</p>
-      {% for e in it.evidence[:1] %}<div class="ev-mini">근거: {{ e.file }} · {{ e.location }}</div>{% endfor %}
-    {% endfor %}
-    {% if r.final["items"] | length > 2 %}<a class="small" href="/runs/{{ r.id }}">외 {{ r.final["items"] | length - 2 }}건 보기</a>{% endif %}
-  </div>
-  {% else %}<p class="muted">아직 추천이 없습니다. 자료를 올리거나 질문해 보세요.</p>{% endfor %}
-</section>
 
 <section id="contacts" data-testid="contacts">
   <h2 class="h2">인적사항·연락처</h2>

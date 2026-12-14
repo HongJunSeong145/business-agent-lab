@@ -140,6 +140,14 @@ def test_desktop_then_phone(server, browser):
     expect(page.get_by_test_id("agent-log")).to_contain_text("정합성 점검")
     shot(page, "1440_question.png")
 
+    # 이 브라우저를 쓰는 사람(표시용 이름·국서) → '오늘'이 내 국서 할 일로
+    page.goto(server + "/")
+    page.get_by_test_id("me-form").locator("input[name=name]").fill("시연국원")
+    page.get_by_test_id("me-form").locator("select").select_option("집행국")
+    page.get_by_test_id("me-form").locator("button").click()
+    expect(page.get_by_test_id("week-tasks")).to_contain_text("전기 사용량")
+    expect(page.get_by_test_id("week-tasks")).not_to_contain_text("음향 리허설")          # 사무국 일은 '전체'에서
+
     # 국서별 업무 공간 → 업무 → 에이전트에게 도움 요청 → 기한 조정은 승인해야 반영
     page.goto(server + "/depts")
     page.get_by_test_id("dept-집행국").click()
@@ -148,14 +156,27 @@ def test_desktop_then_phone(server, browser):
     shot(page, "1440_dept.png")
     page.get_by_test_id("task-link").filter(has_text="배치도").click()
     page.wait_for_url("**/tasks/*")
-    task_url = page.url
+    task_url = page.url.split("#")[0]
     expect(page.get_by_test_id("task-source")).to_contain_text("11. 17 | 푸드트럭·부스 배치도 확정")
+    # 업무 스레드: 진행 메모 → 에이전트에게 묻기(비워 두면 업무 전체) → 답이 스레드에 붙음
+    page.get_by_test_id("task-help-input").fill("배치도 초안은 만들었고 푸드트럭 업체 확정 대기 중")
+    page.get_by_test_id("task-comment-submit").click()
+    expect(page.get_by_test_id("thread")).to_contain_text("푸드트럭 업체 확정 대기 중")
     page.get_by_test_id("task-help-submit").click()
-    page.wait_for_url("**/runs/*")
-    expect(page.get_by_test_id("recommendation").first).to_contain_text("행사일 11/20보다 늦음")
-    expect(page.get_by_test_id("agent-log")).to_contain_text("보드 변경 제안")
+    page.wait_for_url("**/tasks/*")
+    reply = page.get_by_test_id("agent-reply").last
+    expect(reply.get_by_test_id("recommendation").first).to_contain_text("행사일 11/20보다 늦음")
+    expect(reply.get_by_test_id("proposal")).to_contain_text("2026-11-18")
+    # 에이전트 추천 → 체크리스트(근거와 함께) → 체크하면 진행률
+    reply.get_by_test_id("to-checklist").first.click()
+    expect(page.get_by_test_id("checklist")).to_contain_text("근거:")
+    page.get_by_test_id("check-add").locator("input").fill("푸드트럭 업체에 배치도 공유")
+    page.get_by_test_id("check-add").locator("button").click()
+    page.get_by_test_id("check-toggle").first.click()
+    expect(page.get_by_test_id("task-progress")).to_contain_text("50%")
+    page.evaluate("window.scrollTo(0, 0)")           # 앵커로 내려간 채 전체 페이지를 찍으면 고정 상단바가 중간에 찍힘
     shot(page, "1440_task_help.png")
-    help_url = page.url
+    help_url = task_url
     page.goto(task_url)
     expect(page.locator("body")).to_contain_text("기한 2026-11-24")                     # 승인 전: 그대로
     # 달력: 승인 전 제안은 점선 '제안'으로, 행사일은 회의록·기획안에서 읽어 원문으로 이어짐
@@ -171,8 +192,8 @@ def test_desktop_then_phone(server, browser):
     assert "11월 20일" in " ".join(page.get_by_test_id("highlight").all_inner_texts())   # 조각이 여러 블록이면 여러 개
     page.goto(help_url)
     page.get_by_test_id("approve").first.click()
-    page.goto(task_url)
-    expect(page.locator("body")).to_contain_text("기한 2026-11-18")                     # 승인 후: 오늘로 앞당김
+    page.wait_for_url("**/tasks/*")                                                       # 스레드에서 승인 → 그 자리로
+    expect(page.get_by_test_id("task-props")).to_contain_text("기한 2026-11-18")         # 승인 후: 오늘로 앞당김
     expect(page.get_by_test_id("task-runs")).to_contain_text("업무 전체 도움 요청")
     page.goto(server + "/calendar?m=2026-11")
     expect(day("2026-11-18").locator(".k-task")).to_contain_text("배치도")              # 승인 → 보드 업무로
@@ -198,6 +219,10 @@ def test_desktop_then_phone(server, browser):
     expect(row.locator('a[href="tel:01012345678"]')).to_have_text("010-1234-5678")
     SHOTS.mkdir(parents=True, exist_ok=True)
     page.get_by_test_id("contacts").screenshot(path=SHOTS / "1440_contacts.png")
+    page.goto(server + "/")
+    expect(page.get_by_test_id("feed")).to_contain_text("시연국원(집행국)")               # 모든 국서가 같은 소식
+    expect(page.get_by_test_id("status-집행국")).to_contain_text("%")
+    shot(page, "1440_today.png")
     ctx.close()
 
     # ── 휴대폰 390, 같은 계정 (AC5) ──
@@ -234,8 +259,9 @@ def test_desktop_then_phone(server, browser):
     m.wait_for_url("**/tasks/*")
     m.get_by_test_id("task-help-input").fill("정산서는 언제까지 내야 해?")
     m.get_by_test_id("task-help-submit").click()
-    m.wait_for_url("**/runs/*")
-    expect(m.get_by_test_id("recommendation").first).to_be_visible()
+    m.wait_for_url("**/tasks/*")
+    expect(m.get_by_test_id("agent-reply").last.get_by_test_id("recommendation").first).to_contain_text("12/04")
+    m.get_by_test_id("agent-reply").last.scroll_into_view_if_needed()
     assert m.evaluate("document.documentElement.scrollWidth") <= 390, "가로 스크롤 생김"
     shot(m, "390_task_help.png", full=False)
 

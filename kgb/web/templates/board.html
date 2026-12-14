@@ -1,18 +1,14 @@
 {% extends "base.html" %}
 {% block title %}업무 보드 · KGB_Agent{% endblock %}
+{% from "macros.html" import proposal_row, new_task_form %}
 {% block body %}
 <h1 class="h1">업무 보드</h1>
+{{ new_task_form() }}
 {% if pending %}
 <section>
   <h2 class="h2">승인 대기 제안</h2>
   <ul class="list">
-    {% for p in pending %}{% set d = p.payload %}
-    <li class="proposal"><span class="pill">{{ '추가' if d.op == 'add' else '기한 변경' }}</span>
-      <span>[{{ d.department }}] {{ d.title }}{% if d.due %} · {{ d.due }}{% endif %}</span>
-      <a class="small" href="/runs/{{ p.run_id }}">근거</a>
-      <form method="post" action="/proposals/{{ p.id }}/approve"><button class="btn small primary">승인</button></form>
-      <form method="post" action="/proposals/{{ p.id }}/reject"><button class="btn small">거절</button></form>
-    </li>{% endfor %}
+    {% for p in pending %}{{ proposal_row(p, '/board') }}{% endfor %}
   </ul>
 </section>
 {% endif %}

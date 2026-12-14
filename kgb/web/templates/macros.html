@@ -20,3 +20,50 @@
 {% macro final_badge(f) -%}
 <span class="badge b-{{ f.type }}">{{ ACTION_KO[f.type] }}</span>
 {%- endmacro %}
+
+{% macro bar(pct, label=True) -%}
+<span class="pbar" title="진행률 {{ pct }}%"><span style="width: {{ pct }}%"></span></span>{% if label %}<span class="pct">{{ pct }}%</span>{% endif %}
+{%- endmacro %}
+
+{% macro task_row(r, show_dept=True) -%}{% set t = r.t %}
+<li class="trow g-{{ r.group }}" data-testid="task-row">
+  <span class="due-chip">{{ r.due_label }}</span>
+  <span class="tmain">
+    <a href="/tasks/{{ t.id }}">{{ t.title }}</a>
+    <span class="muted small">{% if show_dept %}{{ t.department }}{% endif %}{% if t.project %} · {{ t.project }}{% endif %}{% if t.assignee %} · 담당 {{ t.assignee }}{% endif %}
+      {% if r.last %} · {{ r.last.actor }} {{ r.last.created_at | ago }}{% endif %}</span>
+  </span>
+  <span class="tprog">{{ bar(r.progress.pct) }}{% if r.progress.total %}<span class="muted small">{{ r.progress.done }}/{{ r.progress.total }}</span>{% endif %}</span>
+</li>
+{%- endmacro %}
+
+{% macro proposal_row(p, next) -%}{% set x = p.payload %}
+<li class="proposal" data-testid="pending-proposal"><span class="pill">{{ '새 업무' if x.op == 'add' else '기한 변경' }}</span>
+  <span>[{{ x.department }}] {{ x.title }}{% if x.due %} · {{ x.due }}{% endif %}</span>
+  <a class="small" href="/runs/{{ p.run_id }}">근거</a>
+  <form method="post" action="/proposals/{{ p.id }}/approve"><input type="hidden" name="next" value="{{ next }}"><button class="btn small primary">승인</button></form>
+  <form method="post" action="/proposals/{{ p.id }}/reject"><input type="hidden" name="next" value="{{ next }}"><button class="btn small">거절</button></form>
+</li>
+{%- endmacro %}
+
+{% macro activity(a, with_task=True) -%}
+<li class="act k-{{ a.kind }}" id="a{{ a.id }}">
+  <span class="who">{{ a.actor }}</span>
+  <span class="what">{% if with_task and a.task_id %}<a href="/tasks/{{ a.task_id }}#a{{ a.id }}">{{ a.text }}</a>{% elif a.run_id %}<a href="/runs/{{ a.run_id }}">{{ a.text }}</a>{% else %}{{ a.text }}{% endif %}</span>
+  <span class="muted small nowrap">{% if a.department %}{{ a.department }} · {% endif %}{{ a.created_at | ago }}</span>
+</li>
+{%- endmacro %}
+
+{% macro new_task_form(dept=None, open=False) -%}
+<details class="card new-task" {{ 'open' if open }}>
+  <summary>+ 새 업무</summary>
+  <form method="post" action="/tasks" class="tform" data-testid="new-task">
+    <label class="wide">업무<input name="title" required maxlength="120" placeholder="예: 부스 배치도 최종본 공유"></label>
+    <label>국서<select name="department">{% for n in TEAMS %}<option {{ 'selected' if n == dept }}>{{ n }}</option>{% endfor %}</select></label>
+    <label>사업<select name="project"><option value="">공통·사업 미정</option>{% for k in PROJECTS %}<option>{{ k }}</option>{% endfor %}</select></label>
+    <label>기한<input type="date" name="due"></label>
+    <label>담당<input name="assignee" maxlength="40" placeholder="이름"></label>
+    <button class="btn primary">만들기</button>
+  </form>
+</details>
+{%- endmacro %}

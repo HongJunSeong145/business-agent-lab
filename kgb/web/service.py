@@ -35,6 +35,8 @@ from kgb.groups import COMMON, DEMO_PROJECTS, STAGES, assign_projects, task_grou
 from kgb.ingest.chunk import Chunk, chunk_document
 from kgb.ingest.parse import ParsedDoc, UnsupportedFormat, parse_file
 
+from . import collab
+from .collab import log
 from .db import AgentRun, AgentStep, Document, Proposal, TaskRow
 
 ALLOWED = {".pdf", ".docx", ".xlsx", ".hwpx", ".txt", ".md"}
@@ -140,23 +142,30 @@ def proposal_key(x: dict) -> tuple:
     return x.get("op"), who, x.get("due")
 
 
-def decide_proposal(db: Session, pid: int, approve: bool, user: str | None) -> Proposal:
+def decide_proposal(db: Session, pid: int, approve: bool, user: str | None, who: str | None = None) -> Proposal:
     p = db.get(Proposal, pid)
     if p is None or p.status != "pending":
         return p
-    p.status, p.decided_by = ("approved" if approve else "rejected"), user
+    p.status, p.decided_by = ("approved" if approve else "rejected"), who or user
     for q in db.scalars(select(Proposal).where(Proposal.status == "pending", Proposal.id != p.id)):
         if proposal_key(q.payload) == proposal_key(p.payload):     # 같은 제안은 함께 처리 (보드에 두 번 들어가지 않게)
-            q.status, q.decided_by = p.status, user
+            q.status, q.decided_by = p.status, who or user
+    d = p.payload
+    task_id = int(d["task_id"].lstrip("T")) if d.get("task_id") else None
     if approve:
-        d = p.payload
         if d["op"] == "add":
-            db.add(TaskRow(title=d["title"], department=d["department"], due=d.get("due") or None,
-                           project=d.get("project"), source=d.get("source_chunk_id")))
+            t = TaskRow(title=d["title"], department=d["department"], due=d.get("due") or None,
+                        project=d.get("project"), source=d.get("source_chunk_id"))
+            db.add(t)
+            db.flush()
+            task_id = t.id
         elif d["op"] == "update":
-            t = db.get(TaskRow, int(d["task_id"].lstrip("T")))
+            t = db.get(TaskRow, task_id)
             if t:
                 t.due = d["due"] or t.due
+    what = f"새 업무 '{d['title']}'" if d["op"] == "add" else f"'{d['title']}' 기한 → {d.get('due')}"
+    log(db, who or user or "", "decide", f"에이전트 제안 {'승인' if approve else '거절'}: {what}",
+        d.get("department"), task_id, p.run_id)
     db.commit()
     return p
 
@@ -214,10 +223,11 @@ def dept_data(db: Session, dept: str) -> dict:
     t0 = today()
     tasks = db.scalars(select(TaskRow).where(TaskRow.department == dept).order_by(TaskRow.due)).all()
     groups: dict[str, dict[str, list]] = {}
+    cl = collab.checklists(db, [t.id for t in tasks])
     for t in tasks:
         _, stage = task_group(t.department, t.title)
         groups.setdefault(t.project or "공통·사업 미정", {s: [] for s in STAGES})[stage].append(
-            {"t": t, "state": _due_state(t, t0)})
+            {"t": t, "state": _due_state(t, t0), "progress": collab.progress(t, cl.get(t.id, []))})
     ids = {f"T{t.id}" for t in tasks}
     runs = [r for r in db.scalars(select(AgentRun).order_by(AgentRun.id.desc()).limit(200))
             if r.trigger.get("type") == "task" and r.trigger.get("task_id") in ids][:6]
@@ -236,8 +246,11 @@ def task_data(db: Session, tid: int) -> dict | None:
     src = task_source(ws.retriever.index, ws.chunks, wt) if wt else None
     runs = [r for r in db.scalars(select(AgentRun).order_by(AgentRun.id.desc()).limit(200))
             if r.trigger.get("type") == "task" and r.trigger.get("task_id") == f"T{t.id}"]
+    items = collab.checklists(db, [t.id]).get(t.id, [])
     return {"t": t, "stage": task_group(t.department, t.title)[1], "state": _due_state(t, today()),
-            "source": evidence_card(ws, *src) if src else None, "runs": runs}
+            "due_label": collab.due_label(t.due, today())[1], "source": evidence_card(ws, *src) if src else None,
+            "runs": runs, "checklist": items, "progress": collab.progress(t, items), "thread": collab.thread(db, t.id),
+            "in_checklist": {(c.run_id, c.text) for c in items}}
 
 
 def doc_for_chunk(db: Session, chunk_id: str) -> Document | None:

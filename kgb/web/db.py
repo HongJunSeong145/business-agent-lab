@@ -2,7 +2,7 @@
 DB 모델 (SQLAlchemy). 웹과 휴대폰이 같은 서버·같은 DB 를 쓴다.
 
 하는 일: 사용자, 올린 자료(원본 바이트 포함), 업무 보드, 에이전트 실행과 스텝(결정 기록), 보드 변경 제안, 피드백,
-    인적사항·연락처(사용자가 직접 입력)를 저장한다.
+    인적사항·연락처(사용자가 직접 입력), 업무 체크리스트, 활동 기록(소식·업무 스레드)을 저장한다.
 입력: DATABASE_URL (없으면 var/kgb.sqlite3)
 출력: 세션 팩토리 SessionLocal, 모델 클래스
 표 이름은 모두 kgb2_ 로 시작한다: Project 1 과 같은 PostgreSQL 을 써도 users·tasks 등 이름이 겹치지 않게.
@@ -13,7 +13,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, LargeBinary, String, Text, create_engine
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, LargeBinary, String, Text, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,6 +63,34 @@ class TaskRow(Base):
     status: Mapped[str] = mapped_column(String(16), default="todo")
     project: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    assignee: Mapped[str | None] = mapped_column(String(64), nullable=True)        # 담당자 (이름, 자유 입력)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=datetime.now)
+
+
+class ChecklistItem(Base):
+    """업무를 쪼갠 할 일. 진행률 = 체크한 것 / 전체. 에이전트 추천에서 옮겨 온 것은 근거(원문 인용)를 함께 가진다"""
+    __tablename__ = "kgb2_checklist"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("kgb2_tasks.id", ondelete="CASCADE"))
+    text: Mapped[str] = mapped_column(String(300))
+    done: Mapped[bool] = mapped_column(default=False)
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)   # {file, location, quote, chunk_id}
+    run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 어느 에이전트 실행에서 왔는지
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class Activity(Base):
+    """활동 기록 = 소식. 업무에 붙은 것은 그 업무의 스레드가 된다 (사람의 메모와 에이전트 답이 한 줄로)"""
+    __tablename__ = "kgb2_activity"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    actor: Mapped[str] = mapped_column(String(64))                  # '이름(국서)' 또는 '에이전트'
+    department: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kind: Mapped[str] = mapped_column(String(16))     # comment | status | create | edit | check | agent | decide | upload | ask
+    text: Mapped[str] = mapped_column(Text, default="")
+    run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class AgentRun(Base):
@@ -135,9 +163,23 @@ _engine = None
 SessionLocal = sessionmaker(expire_on_commit=False)
 
 
+def _add_missing_columns(engine) -> None:
+    """create_all 은 이미 있는 표에 새 칸을 넣지 않는다 → 빈 값 허용 칸만 골라 ALTER TABLE ADD COLUMN (작은 이주)"""
+    insp = inspect(engine)
+    for table in Base.metadata.sorted_tables:
+        if not insp.has_table(table.name):
+            continue
+        have = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name not in have and col.nullable:
+                with engine.begin() as conn:
+                    conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(engine.dialect)}'))
+
+
 def init_db(url: str | None = None):
     global _engine
     _engine = create_engine(url or database_url(), future=True)
     SessionLocal.configure(bind=_engine)
     Base.metadata.create_all(_engine)
+    _add_missing_columns(_engine)
     return _engine

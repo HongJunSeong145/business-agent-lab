@@ -1,4 +1,4 @@
 {% extends "base.html" %}
 {% block body %}
-<div class="card notice"><p>{{ message }}</p><p><a href="/">← 홈으로</a></p></div>
+<div class="card notice" data-testid="error"><p>{{ message }}</p><p><a href="javascript:history.back()">← 돌아가기</a> · <a href="/">홈</a></p></div>
 {% endblock %}

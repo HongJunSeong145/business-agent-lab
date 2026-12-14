@@ -3,13 +3,16 @@
 
 하는 일 (경로):
     /login /logout                 로그인
-    /                              홈: 사업 진행, 이번 주 할 일, 최근 추천(근거 포함), 에이전트 작업 기록
+    /                              오늘: 내 국서의 할 일(급한 순), 승인 대기 제안, 국서 현황(진행률·지연), 소식, 연락처
+    POST /me                       이 브라우저를 쓰는 사람 '이름·국서' (기록에 남는 이름, 권한 아님)
     POST /upload                   자료 업로드 → 에이전트 실행(능동 진입점) → 실행 화면
     POST /ask                      질문 → 에이전트 실행 → 실행 화면
     /runs/{id}                     최종 결과·근거 카드·보드 변경 제안(승인/거절)·피드백·결정 기록 패널
     /docs, /docs/{id}              자료 목록(사업 그룹 수정), 원문 보기(근거 위치 강조)
     /board                         업무 보드
-    /depts, /depts/{국서}, /tasks/{id}  국서별 업무 공간, 업무 화면("이 업무 도와줘")
+    /depts, /depts/{국서}           국서별 업무 공간(진행률·새 업무·국서 소식)
+    /tasks/{id}                    업무 페이지: 속성(담당·기한·상태), 체크리스트(진행률), 스레드(메모 + 에이전트 답)
+    POST /tasks, /tasks/{id}/...   업무 만들기·고치기·지우기, 체크리스트, 메모, 에이전트 도움(help)
     /calendar                      달력: 업무 기한(확정)·승인 대기 제안(점선)·자료에서 읽은 행사일·정산 기한
     POST /contacts...              인적사항·연락처 (홈 맨 아래, 사용자가 직접 입력·수정·삭제)
     /api/...                       같은 데이터를 JSON 으로
@@ -31,10 +34,11 @@ from sqlalchemy.orm import Session
 from kgb.groups import COMMON, DEMO_PROJECTS
 from kgb.ingest.parse import UnsupportedFormat
 
+from . import collab
 from . import contacts as contacts_svc
 from . import service
 from .auth import COOKIE, MAX_AGE, make_cookie, read_cookie, verify_password
-from .db import AgentRun, Document, Feedback, Proposal, SessionLocal, TaskRow, User, init_db
+from .db import AgentRun, ChecklistItem, Document, Feedback, Proposal, SessionLocal, TaskRow, User, init_db
 
 HERE = Path(__file__).resolve().parent
 TYPE_KO = {"minutes": "회의록", "plan": "기획안", "settlement": "정산서", "report": "결과보고서", "rule": "세칙", "other": "기타"}
@@ -54,6 +58,9 @@ templates = Jinja2Templates(directory=HERE / "templates")
 templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, PROJECTS=DEMO_PROJECTS, COMMON=COMMON,
                              CONTACT_CATEGORIES=contacts_svc.CATEGORIES)
 templates.env.filters["masked"] = contacts_svc.masked
+templates.env.filters["ago"] = collab.ago
+templates.env.filters["norm"] = lambda x: " ".join((x or "").split())[:300]
+templates.env.globals.update(TEAMS=collab.TEAMS, STATUS_KO=collab.STATUS_KO)
 
 
 
@@ -84,7 +91,18 @@ def current_user(request: Request) -> str:
 
 
 def page(request: Request, name: str, **ctx):
-    return templates.TemplateResponse(request, name, {"user": read_cookie(request.cookies.get(COOKIE)), **ctx})
+    return templates.TemplateResponse(request, name, {"user": read_cookie(request.cookies.get(COOKIE)),
+                                                      "me": collab.read_me(request.cookies.get(collab.ME_COOKIE)), **ctx})
+
+
+def who(request: Request, user: str) -> str:
+    """기록에 남길 이름: 이 브라우저에 적어 둔 '이름(국서)', 없으면 로그인 계정"""
+    return collab.actor(collab.read_me(request.cookies.get(collab.ME_COOKIE)), user)
+
+
+@app.exception_handler(collab.FormError)
+def _form_error(request: Request, exc: collab.FormError):
+    return page(request, "error.html", message=str(exc), back=request.headers.get("referer", "/"))
 
 
 # ── 로그인 ──
@@ -113,9 +131,21 @@ def logout():
 
 # ── 홈 ──
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request, cerr: str = "", user: str = Depends(current_user), db: Session = Depends(get_db)):
+def home(request: Request, cerr: str = "", scope: str = "", user: str = Depends(current_user), db: Session = Depends(get_db)):
+    me = collab.read_me(request.cookies.get(collab.ME_COOKIE))
+    dept = None if scope == "all" or not me else (me.get("dept") or None)
+    t0 = service.today()
     return page(request, "home.html", d=service.home_data(db), contacts=contacts_svc.grouped(db),
-                cerr=contacts_svc.MESSAGES.get(cerr, ""))
+                cerr=contacts_svc.MESSAGES.get(cerr, ""), today=collab.today_view(db, t0, dept), scope_dept=dept,
+                status=collab.dept_status(db, t0), feed=collab.feed(db, limit=12))
+
+
+@app.post("/me")
+def set_me(name: str = Form(""), dept: str = Form(""), next: str = Form("/"), user: str = Depends(current_user)):
+    r = RedirectResponse(_local(next, "/"), status_code=303)
+    r.set_cookie(collab.ME_COOKIE, collab.me_cookie(name, dept), max_age=MAX_AGE, httponly=True, samesite="lax",
+                 secure=os.environ.get("KGB_SECURE_COOKIE") == "1")
+    return r
 
 
 # ── 인적사항·연락처 (사용자가 직접 입력) ──
@@ -157,13 +187,26 @@ async def upload(request: Request, file: UploadFile = File(...), user: str = Dep
     except UnsupportedFormat as e:
         return page(request, "error.html", message=str(e))
     run = service.run_and_save(db, {"type": "upload", "file": doc.filename}, user)
+    collab.log(db, who(request, user), "upload", f"자료를 올림: {doc.filename} → 에이전트 {_result_ko(run)}", run_id=run.id)
+    db.commit()
     return RedirectResponse(f"/runs/{run.id}", status_code=303)
 
 
 @app.post("/ask")
-def ask(text: str = Form(...), project: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+def ask(request: Request, text: str = Form(...), project: str = Form(""), user: str = Depends(current_user),
+        db: Session = Depends(get_db)):
     run = service.run_and_save(db, {"type": "question", "project": project, "text": text.strip()}, user)
+    collab.log(db, who(request, user), "ask", f"질문: “{text.strip()[:80]}” → 에이전트 {_result_ko(run)}", run_id=run.id)
+    db.commit()
     return RedirectResponse(f"/runs/{run.id}", status_code=303)
+
+
+def _result_ko(run) -> str:
+    f = run.final
+    n = len(f.get("items", []))
+    props = len(f.get("proposals", []))
+    return {"recommend": f"추천 {n}건", "request_missing_info": "자료 요청", "abstain": "답하지 않음(근거 없음)"}.get(
+        f.get("type"), f.get("type", "")) + (f" · 보드 제안 {props}건" if props else "")
 
 
 # ── 실행 결과 ──
@@ -187,11 +230,13 @@ def runs_list(request: Request, user: str = Depends(current_user), db: Session =
 
 
 @app.post("/proposals/{pid}/{decision}")
-def proposal_decide(pid: int, decision: str, user: str = Depends(current_user), db: Session = Depends(get_db)):
+def proposal_decide(request: Request, pid: int, decision: str, next: str = Form(""), user: str = Depends(current_user),
+                    db: Session = Depends(get_db)):
     if decision not in ("approve", "reject"):
         raise HTTPException(400)
-    p = service.decide_proposal(db, pid, decision == "approve", user) or _404()
-    return RedirectResponse(f"/runs/{p.run_id}#proposals", status_code=303)
+    p = service.decide_proposal(db, pid, decision == "approve", user, who(request, user)) or _404()
+    return RedirectResponse(_local(next, f"/runs/{p.run_id}#proposals") if next else f"/runs/{p.run_id}#proposals",
+                            status_code=303)
 
 
 @app.post("/feedback")
@@ -253,14 +298,80 @@ def _local(path: str, default: str) -> str:
 
 
 @app.post("/tasks/{tid}/status")
-def task_status(tid: int, status: str = Form(...), next: str = Form("/board"), user: str = Depends(current_user),
-                db: Session = Depends(get_db)):
+def task_status(request: Request, tid: int, status: str = Form(...), next: str = Form("/board"),
+                user: str = Depends(current_user), db: Session = Depends(get_db)):
     t = db.get(TaskRow, tid) or _404()
-    if status not in ("todo", "doing", "done"):
+    if status not in collab.STATUS_KO:
         raise HTTPException(400)
-    t.status = status
-    db.commit()
+    collab.set_status(db, t, status, who(request, user))
     return RedirectResponse(_local(next, "/board"), status_code=303)
+
+
+# ── 업무 만들기·고치기, 체크리스트, 메모 ──
+def _task_form(title, department, project, due, assignee) -> dict:
+    return {"title": title, "department": department, "project": project, "due": due, "assignee": assignee}
+
+
+@app.post("/tasks")
+def task_create(request: Request, title: str = Form(""), department: str = Form(""), project: str = Form(""),
+                due: str = Form(""), assignee: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    t = collab.create_task(db, _task_form(title, department, project, due, assignee), who(request, user))
+    return RedirectResponse(f"/tasks/{t.id}", status_code=303)
+
+
+@app.post("/tasks/{tid}/edit")
+def task_edit(request: Request, tid: int, title: str = Form(""), department: str = Form(""), project: str = Form(""),
+              due: str = Form(""), assignee: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    t = db.get(TaskRow, tid) or _404()
+    collab.edit_task(db, t, _task_form(title, department, project, due, assignee), who(request, user))
+    return RedirectResponse(f"/tasks/{tid}", status_code=303)
+
+
+@app.post("/tasks/{tid}/delete")
+def task_delete(request: Request, tid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    t = db.get(TaskRow, tid) or _404()
+    dept = t.department
+    collab.delete_task(db, t, who(request, user))
+    return RedirectResponse(f"/depts/{_quote(dept)}", status_code=303)
+
+
+@app.post("/tasks/{tid}/checklist")
+def check_add(request: Request, tid: int, text: str = Form(""), run_id: int = Form(0), item: int = Form(-1),
+              user: str = Depends(current_user), db: Session = Depends(get_db)):
+    """직접 적은 할 일, 또는 에이전트 추천 항목(run_id + item)을 근거와 함께 체크리스트로"""
+    t = db.get(TaskRow, tid) or _404()
+    if run_id:
+        run = db.get(AgentRun, run_id) or _404()
+        collab.add_check_from_run(db, t, run, item, who(request, user))
+    else:
+        collab.add_check(db, t, text, who(request, user))
+    return RedirectResponse(f"/tasks/{tid}#checklist", status_code=303)
+
+
+def _check(db: Session, cid: int):
+    c = db.get(ChecklistItem, cid) or _404()
+    return c, db.get(TaskRow, c.task_id) or _404()
+
+
+@app.post("/checklist/{cid}/toggle")
+def check_toggle(request: Request, cid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    c, t = _check(db, cid)
+    collab.toggle_check(db, c, t, who(request, user))
+    return RedirectResponse(f"/tasks/{t.id}#checklist", status_code=303)
+
+
+@app.post("/checklist/{cid}/delete")
+def check_delete(request: Request, cid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    c, t = _check(db, cid)
+    collab.delete_check(db, c, t, who(request, user))
+    return RedirectResponse(f"/tasks/{t.id}#checklist", status_code=303)
+
+
+@app.post("/tasks/{tid}/comment")
+def task_comment(request: Request, tid: int, text: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    t = db.get(TaskRow, tid) or _404()
+    a = collab.comment(db, t, text, who(request, user))
+    return RedirectResponse(f"/tasks/{tid}#a{a.id}", status_code=303)
 
 
 # ── 달력 ──
@@ -272,28 +383,44 @@ def calendar_view(request: Request, m: str = "", dept: str = "", user: str = Dep
 # ── 국서별 업무 공간 ──
 @app.get("/depts", response_class=HTMLResponse)
 def depts(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
-    return page(request, "depts.html", depts=service.dept_overview(db), today=service.today())
+    return page(request, "depts.html", depts=service.dept_overview(db), today=service.today(),
+                status={s["name"]: s for s in collab.dept_status(db, service.today())})
 
 
 @app.get("/depts/{name}", response_class=HTMLResponse)
 def dept(name: str, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
-    return page(request, "dept.html", d=service.dept_data(db, name), depts=[x["name"] for x in service.dept_overview(db)])
+    st = next((x for x in collab.dept_status(db, service.today()) if x["name"] == name), None)
+    return page(request, "dept.html", d=service.dept_data(db, name), depts=[x["name"] for x in service.dept_overview(db)],
+                status=st, feed=collab.feed(db, name, limit=10))
 
 
 @app.get("/tasks/{tid}", response_class=HTMLResponse)
 def task_view(tid: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
     d = service.task_data(db, tid) or _404()
-    links = _doc_links(db, {"items": [{"evidence": [d["source"]]}]} if d["source"] else {})
+    ev = [d["source"]] if d["source"] else []
+    for x in d["thread"]:
+        if x["run"]:
+            ev += [e for it in x["run"].final.get("items", []) for e in it["evidence"]] + x["run"].final.get("related", [])
+    ev += [c.evidence for c in d["checklist"] if c.evidence]
+    links = _doc_links(db, {"items": [{"evidence": ev}]})
     return page(request, "task.html", d=d, links=links)
 
 
 @app.post("/tasks/{tid}/help")
-def task_help(tid: int, text: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
-    """업무 안에서 에이전트 부르기: 요청 문구가 없으면 '이 업무에 필요한 근거·주의점·참고 자료'"""
+def task_help(request: Request, tid: int, text: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    """업무 안에서 에이전트 부르기: 요청 문구가 없으면 '이 업무에 필요한 근거·주의점·참고 자료'.
+    에이전트는 이 업무의 진행 상황(체크리스트·최근 메모)도 관찰로 받는다. 답은 업무 스레드에 붙는다"""
     t = db.get(TaskRow, tid) or _404()
-    trig = {"type": "task", "task_id": f"T{t.id}", "text": text.strip(), "title": t.title, "department": t.department}
+    text = text.strip()
+    me = who(request, user)
+    if text:
+        collab.log(db, me, "comment", f"@에이전트 {text}", t.department, t.id)
+    trig = {"type": "task", "task_id": f"T{t.id}", "text": text, "title": t.title, "department": t.department,
+            "context": collab.agent_context(db, t)}
     run = service.run_and_save(db, trig, user)
-    return RedirectResponse(f"/runs/{run.id}", status_code=303)
+    a = collab.log(db, "에이전트", "agent", _result_ko(run), t.department, t.id, run.id)
+    db.commit()
+    return RedirectResponse(f"/tasks/{tid}#a{a.id}", status_code=303)
 
 
 # ── JSON API (같은 데이터) ──

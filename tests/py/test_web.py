@@ -103,6 +103,13 @@ def test_api_home_shows_week_and_runs(client):
     assert home["recent"] and home["projects"]
 
 
+def _last_run():
+    from sqlalchemy import func, select
+    from kgb.web.db import AgentRun, SessionLocal
+    with SessionLocal() as db:
+        return db.scalar(select(func.max(AgentRun.id)))
+
+
 def _task_id(title):
     from sqlalchemy import select
     from kgb.web.db import SessionLocal, TaskRow
@@ -126,12 +133,14 @@ def test_task_page_shows_source_and_help_runs_agent_on_that_task(client):
     page = client.get(f"/tasks/{tid}")
     assert 'data-testid="task-source"' in page.text and "11. 17 | 푸드트럭·부스 배치도 확정" in page.text
     r = client.post(f"/tasks/{tid}/help", data={"text": ""}, follow_redirects=False)
-    run = client.get(r.headers["location"].replace("/runs/", "/api/runs/")).json()
+    assert r.headers["location"].startswith(f"/tasks/{tid}#a")          # 답은 업무 스레드로 돌아옴
+    run = client.get(f"/api/runs/{_last_run()}").json()
     assert run["trigger"]["type"] == "task" and run["final"]["type"] == "recommend"
     assert "update_task_board" in [s["action"] for s in run["steps"]]   # 행사 뒤 기한 → 기한 조정 제안
-    assert "업무 전체 도움 요청" in client.get(f"/tasks/{tid}").text     # 업무 화면에 기록이 남음
-    r = client.post(f"/tasks/{tid}/help", data={"text": "무대 공연 라인업은 누구야?"}, follow_redirects=False)
-    assert client.get(r.headers["location"].replace("/runs/", "/api/runs/")).json()["final"]["type"] == "abstain"
+    page = client.get(f"/tasks/{tid}").text
+    assert "업무 전체 도움 요청" in page and 'data-testid="agent-reply"' in page
+    client.post(f"/tasks/{tid}/help", data={"text": "무대 공연 라인업은 누구야?"})
+    assert client.get(f"/api/runs/{_last_run()}").json()["final"]["type"] == "abstain"
 
 
 def test_status_change_redirect_stays_on_site(client):
@@ -225,3 +234,122 @@ def test_contacts_never_reach_the_agent_and_survive_demo_reset(client):
     assert "9876" not in run and "가상학생연락처" not in run
     seed.main(["--user", "tester", "--demo", "--reset"])               # 데모 초기화는 사용자가 넣은 연락처를 지우지 않음
     assert "가상학생연락처" in client.get("/").text
+
+
+def _db():
+    from kgb.web.db import SessionLocal
+    return SessionLocal()
+
+
+def test_people_create_tasks_and_every_change_is_shared_as_news(client):
+    login(client)
+    client.post("/me", data={"name": "가상국원", "dept": "홍보국"})
+    home = client.get("/").text
+    assert "가상국원 · 홍보국" in home and "축제 포스터" not in home     # 내 국서(홍보국)의 끝나지 않은 일만 → 홍보국은 모두 완료
+    assert "음향 리허설" in client.get("/?scope=all").text
+    r = client.post("/tasks", data={"title": "간식 나눔 카드뉴스 초안", "department": "홍보국", "project": "간식나눔",
+                                    "due": "2026-11-20", "assignee": "가상국원"}, follow_redirects=False)
+    tid = int(r.headers["location"].rsplit("/", 1)[1])
+    home = client.get("/").text
+    assert "간식 나눔 카드뉴스 초안" in home and "D-2" in home              # 이번 주 묶음
+    assert client.post("/tasks", data={"title": "", "department": "홍보국"}).status_code == 200   # 오류 화면
+    client.post(f"/tasks/{tid}/edit", data={"title": "간식 나눔 카드뉴스 초안", "department": "홍보국", "project": "간식나눔",
+                                           "due": "2026-11-21", "assignee": "가상국원"})
+    client.post(f"/tasks/{tid}/comment", data={"text": "시안 2개 중 고르는 중"})
+    feed = client.get("/depts/홍보국").text
+    for news in ("업무를 만듦", "기한 2026-11-20 → 2026-11-21", "시안 2개 중 고르는 중", "가상국원(홍보국)"):
+        assert news in feed, news
+    assert "가상국원(홍보국)" in client.get("/").text                       # 다른 국서도 같은 소식을 봄
+
+
+def test_checklist_drives_progress_and_completion(client):
+    login(client)
+    tid = _task_id("음향 리허설")
+    for text in ("마이크 4개 점검", "리허설 시간표 공유"):
+        client.post(f"/tasks/{tid}/checklist", data={"text": text})
+    from sqlalchemy import select
+    from kgb.web.db import ChecklistItem, TaskRow
+    with _db() as db:
+        ids = list(db.scalars(select(ChecklistItem.id).where(ChecklistItem.task_id == tid)))
+    client.post(f"/checklist/{ids[0]}/toggle")
+    page = client.get(f"/tasks/{tid}").text
+    assert "체크리스트 1/2" in page and "50%" in page
+    with _db() as db:
+        assert db.get(TaskRow, tid).status == "doing"                    # 하나 체크하면 진행 중
+    client.post(f"/checklist/{ids[1]}/toggle")
+    with _db() as db:
+        assert db.get(TaskRow, tid).status == "done"                     # 모두 체크하면 완료
+    assert "체크리스트 모두 끝남" in client.get(f"/tasks/{tid}").text
+
+
+def test_agent_sees_task_progress_and_its_items_become_checklist_with_evidence(client):
+    login(client)
+    client.post("/me", data={"name": "가상재정", "dept": "재정국"})
+    tid = _task_id("정산 완료 및 결과보고서 제출")
+    client.post(f"/tasks/{tid}/checklist", data={"text": "영수증 모으기"})
+    client.post(f"/tasks/{tid}/comment", data={"text": "꿀잠키트 영수증 2장 아직 없음"})
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    run = client.get(f"/api/runs/{_last_run()}").json()
+    assert run["trigger"]["context"]["checklist"] == [{"text": "영수증 모으기", "done": False}]
+    obs = run["steps"][0]["observation"] if "observation" in run["steps"][0] else ""
+    from kgb.web.db import AgentStep
+    from sqlalchemy import select
+    with _db() as db:
+        obs = db.scalar(select(AgentStep.observation).where(AgentStep.run_id == run["id"], AgentStep.step == 1))
+    assert "남은 것: 영수증 모으기" in obs and "꿀잠키트 영수증 2장 아직 없음" in obs
+    assert run["final"]["type"] == "recommend"
+    client.post(f"/tasks/{tid}/checklist", data={"run_id": run["id"], "item": 0})
+    from kgb.web.db import ChecklistItem
+    with _db() as db:
+        c = db.scalar(select(ChecklistItem).where(ChecklistItem.run_id == run["id"]))
+        assert c.text == run["final"]["items"][0]["text"] and c.evidence["quote"]   # 근거(원문 인용)도 함께
+    page = client.get(f"/tasks/{tid}").text
+    assert "체크리스트에 있음" in page and "에이전트 추천에서" in page
+
+
+def test_proposal_decision_from_task_thread_returns_there_and_is_logged(client):
+    login(client)
+    tid = _task_id("푸드트럭·부스 배치도 확정")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    from sqlalchemy import select
+    from kgb.web.db import Proposal, TaskRow
+    with _db() as db:
+        pid = db.scalar(select(Proposal.id).where(Proposal.status == "pending"))
+    r = client.post(f"/proposals/{pid}/approve", data={"next": f"/tasks/{tid}#thread"}, follow_redirects=False)
+    assert r.headers["location"] == f"/tasks/{tid}#thread"
+    r = client.post(f"/proposals/{pid}/approve", data={"next": "https://evil.example"}, follow_redirects=False)
+    assert not r.headers["location"].startswith("http")
+    with _db() as db:
+        assert db.get(TaskRow, tid).due == "2026-11-18"
+    assert "에이전트 제안 승인" in client.get(f"/tasks/{tid}").text
+
+
+def test_old_database_gets_new_columns(tmp_path):
+    import sqlite3
+    from kgb.web.db import TaskRow, init_db, SessionLocal
+    p = tmp_path / "old.sqlite3"
+    c = sqlite3.connect(p)
+    c.execute("create table kgb2_tasks (id integer primary key, title varchar(255), department varchar(32), due varchar(10),"
+              " status varchar(16), project varchar(64), source varchar(255))")
+    c.execute("insert into kgb2_tasks values (1, 'a', '기획국', null, 'todo', null, null)")
+    c.commit()
+    c.close()
+    init_db(f"sqlite:///{p}")
+    with SessionLocal() as db:
+        assert db.get(TaskRow, 1).assignee is None
+
+
+def test_agent_does_not_repeat_items_already_done_in_checklist(client):
+    login(client)
+    tid = _task_id("정산 완료 및 결과보고서 제출")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    first = client.get(f"/api/runs/{_last_run()}").json()["final"]["items"]
+    client.post(f"/tasks/{tid}/checklist", data={"run_id": _last_run(), "item": 0})
+    from sqlalchemy import select
+    from kgb.web.db import ChecklistItem
+    with _db() as db:
+        cid = db.scalar(select(ChecklistItem.id).where(ChecklistItem.task_id == tid))
+    client.post(f"/checklist/{cid}/toggle")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    again = [it["text"] for it in client.get(f"/api/runs/{_last_run()}").json()["final"]["items"]]
+    assert first[0]["text"] not in again and again
