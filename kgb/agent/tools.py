@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from kgb.groups import COMMON
 
 from .checks import Finding, check_project
-from .evidence import TOP_K, Evidence, Sufficiency, best_line, cite, judge, lines_of, quote_in_chunk, score_hits
+from .evidence import SUFFICIENT_MIN, TOP_K, Evidence, Sufficiency, best_line, cite, judge, lines_of, quote_in_chunk, score_hits
 from .workspace import Task, Workspace
 
 TERMINAL = ("recommend", "request_missing_info", "abstain")
@@ -32,6 +32,7 @@ class RunState:
     extracted: list[Task] = field(default_factory=list)
     proposals: list[dict] = field(default_factory=list)
     final: dict | None = None
+    task_source: str | None = None                                # 업무 도움 요청일 때, 그 업무가 나온 조각 id
 
     @property
     def actions(self) -> list[str]:
@@ -39,8 +40,11 @@ class RunState:
 
     @property
     def grounded(self) -> bool:
-        """recommend 를 허용할 근거가 있는가: 검색 근거가 충분하거나, 점검에서 근거 있는 지적이 나왔거나, 근거 있는 보드 제안이 있음"""
-        return bool((self.sufficiency and self.sufficiency.ok) or self.findings or self.proposals)
+        """recommend 를 허용할 근거가 있는가: 검색 근거가 충분하거나, 점검에서 근거 있는 지적이 나왔거나, 근거 있는 보드 제안이 있음.
+        요청 문구 없는 업무 도움 요청이면 그 업무가 나온 조각(원문 확인됨)도 근거다. 요청 문구가 있으면 그 요청에 대한 근거가 있어야 한다"""
+        task_only = (self.trigger.get("type") == "task" and not (self.trigger.get("text") or "").strip()
+                     and (self.task_source or (self.sufficiency and self.sufficiency.best >= SUFFICIENT_MIN)))
+        return bool((self.sufficiency and self.sufficiency.ok) or self.findings or self.proposals or task_only)
 
 
 @dataclass

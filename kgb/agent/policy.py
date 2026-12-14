@@ -3,6 +3,7 @@
 
 하는 일: 관찰(트리거 종류, 파일 종류·배정 여부, 보드, 근거 충분성, 점검 결과)을 보고 다음 행동 하나를 고른다.
     순서가 고정된 파이프라인이 아니다: 같은 업로드라도 사업 배정 여부·문서 종류·보드 상태에 따라 경로가 달라지고,
+    업무 도움 요청은 요청 문구·업무 기한·점검 결과에 따라 기한 점검·보드 제안 여부와 끝맺음이 달라지며,
     질문은 검색 결과의 충분성·미정 표시·질문 유형에 따라 recommend / request_missing_info / abstain 으로 갈린다.
     모든 선택에 이유를 남긴다. 실행 전 차단 규칙(guards.py)은 LLM 정책과 똑같이 적용된다.
 입력: Workspace, RunState
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 
 from kgb.groups import COMMON
 
+from .checks import findings_for_task
 from .evidence import SUFFICIENT_MIN
 from .tools import RunState
 from .workspace import Workspace
@@ -22,6 +24,8 @@ from .workspace import Workspace
 # '무엇부터/무엇이 남았나'처럼 할 일 전체를 묻는 질문 → 보드·정산·마감 점검이 필요
 BROAD_TODO = re.compile(r"뭐부터|무엇부터|남았|남은 일|할 일|할일|우선순위|마무리|챙길|챙겨야|이번 주")
 BUDGET_Q = re.compile(r"예산|금액|비용|얼마")
+# 업무 안에서의 요청 중 기한·우선순위를 묻는 것 → 행사일·품의·정산 기한 점검이 필요
+DEADLINE_Q = re.compile(r"언제|기한|마감|며칠|늦|급해|서둘")
 CHANGE_MARK = re.compile(r"앞당|연기|변경|취소")
 MAX_ITEMS = 8
 
@@ -47,8 +51,17 @@ class RulePolicy:
 
     def decide(self, ws: Workspace, state: RunState, observation: str) -> Decision:
         if state.trigger["type"] == "upload":
-            return self._upload(ws, state)
-        return self._question(ws, state)
+            d = self._upload(ws, state)
+        elif state.trigger["type"] == "task":
+            d = self._task(ws, state)
+        else:
+            d = self._question(ws, state)
+        last = state.steps[-1] if state.steps else None
+        if last and last["status"] == "blocked" and last["action"] == d.action:
+            # 방금 차단된 행동을 또 고르지 않는다: 차단 이유를 그대로 남기고 끝낸다
+            return Decision("abstain", {"message": f"근거 확인에서 막혀 답하지 않습니다: {last['result']}"},
+                            f"직전 '{d.action}'이 차단됨 → 같은 행동을 반복하지 않고 종료")
+        return d
 
     def feedback(self, decision: Decision, data: dict, is_error: bool) -> None:
         pass   # 규칙 정책은 RunState 만 본다
@@ -136,6 +149,79 @@ class RulePolicy:
         missing = ", ".join(f"'{t}'" for t in suff.missing_terms[:3]) or "질문의 핵심 내용"
         return Decision("abstain", {"message": f"올라온 자료에서 {missing}에 대한 근거를 찾지 못했습니다. 일반론으로 답하지 않습니다."},
                         f"근거 부족({suff.reason}) + 미정·보고 예정 기록도 없음 → 답하지 않음")
+
+    # ── 업무 도움 요청 (국서별 업무 공간의 업무 화면) ──
+    def _task(self, ws: Workspace, state: RunState) -> Decision:
+        t = ws.task(state.trigger["task_id"])
+        if t is None:
+            return Decision("abstain", {"message": "요청한 업무가 보드에 없습니다."}, "트리거의 업무를 보드에서 찾지 못함")
+        text = (state.trigger.get("text") or "").strip()
+        project = t.project if t.project and t.project != COMMON else ""
+        done = state.actions
+        if "search_references" not in done:
+            # 요청 문구가 있으면 그 문구만으로 근거를 판정한다: 업무 제목을 섞으면 출처 조각이 늘 걸려 '답 없음'을 가린다
+            return Decision("search_references", {"query": text or t.title, "project": project},
+                            f"업무 안의 요청 \"{text}\" → 그 요청의 근거부터 찾는다" if text
+                            else "업무 제목으로 관련 결정·기획안 일정·세칙·전 기수 자료를 찾는다")
+        if project and "check_consistency" not in done and (not text or DEADLINE_Q.search(text) or BROAD_TODO.search(text)):
+            return Decision("check_consistency", {"project": project},
+                            "이 업무의 기한이 행사일·품의·정산 기한과 맞는지, 업무 주제(정산·품의·구입 등)에 걸린 점검 사항이 있는지 확인")
+        changes = [c for c in self._board_changes(ws, state) if c["op"] == "update" and c["task_id"] == t.id]
+        if changes and "update_task_board" not in done:
+            return Decision("update_task_board", {"changes": changes}, "이 업무의 기한을 고쳐야 함 → 보드에 기한 조정 제안(승인 필요)")
+        suff = state.sufficiency
+        mine = findings_for_task(state.findings, t.title)
+        if not text:
+            # 요청 문구가 없으면 제목은 '질문'이 아니다: 답 형태(금액·날짜) 검사나 '보고 예정' 판정을 하지 않는다.
+            # ('학생회비 잔액 보고' 업무에 "잔액 보고 결과를 올려 달라"고 답하던 문제 — 그 보고를 할 사람이 이 업무 담당)
+            items = self._task_items(ws, state, t, text)
+            if items:
+                return Decision("recommend", {"items": items},
+                                f"업무의 출처·관련 자료·점검 결과로 정리 (이 업무에 걸린 점검 {len(mine)}건)")
+            return Decision("abstain", {"message": f"'{t.title}'의 출처나 관련 자료를 올라온 자료에서 찾지 못했습니다."},
+                            "업무 출처·관련 자료·점검 결과 모두 없음 → 지어내지 않음")
+        if suff.ok or mine:
+            return Decision("recommend", {"items": self._task_items(ws, state, t, text)},
+                            ("요청에 답할 근거 충분" if text else "업무의 출처·관련 자료 근거 충분") + (f", 이 업무에 걸린 점검 {len(mine)}건" if mine else "")
+                            if suff.ok else f"근거 판정은 부족하지만 이 업무에 걸린 점검 결과 {len(mine)}건이 있음")
+        if suff.pending:
+            p = suff.pending[0]
+            return Decision("request_missing_info",
+                            {"missing": list(dict.fromkeys(_missing_label(e) for e in suff.pending))[:3],
+                             "message": f"관련 기록은 있지만 아직 정해지지 않았거나 보고 전입니다: \"{p.quote}\" ({p.chunk.filename}). "
+                                        "결정·보고된 자료를 올려 주시면 그것을 근거로 답하겠습니다."},
+                            "관련 자료가 미정·보고 예정 상태 → 필요한 자료를 요청")
+        missing = ", ".join(f"'{x}'" for x in suff.missing_terms[:3]) or "요청 내용"
+        return Decision("abstain", {"message": f"올라온 자료에서 {missing}에 대한 근거를 찾지 못했습니다. 일반론으로 답하지 않습니다."},
+                        f"근거 부족({suff.reason}) + 이 업무에 걸린 점검 결과도 없음 → 답하지 않음")
+
+    @staticmethod
+    def _task_items(ws: Workspace, state: RunState, t, text: str) -> list[dict]:
+        """업무 화면용 추천: 이 업무에 걸린 경고 → 업무가 나온 곳 → 참고 자료(근거 기준 이상) → 참고 점검 결과"""
+        from .evidence import score_hits
+        mine = findings_for_task(state.findings, t.title)
+        items = [{"text": f.message, "evidence": [{"chunk_id": c, "quote": q} for c, q in f.evidence]}
+                 for f in mine if f.severity == "warn"]
+        src = state.task_source
+        refs = []
+        if not text or (state.sufficiency and state.sufficiency.ok):   # 요청 문구가 있으면 그 요청의 근거 판정을 통과해야 함
+            q = text or t.title
+            hits = ws.retriever.search(q, project=t.project or None, k=8)
+            for e in score_hits(ws.retriever.index, q, hits):
+                cid = e.chunk.chunk_id
+                if e.score >= SUFFICIENT_MIN and cid != src and cid in state.seen and len(refs) < 3:
+                    refs.append({"text": f"참고: {e.quote} — {e.chunk.filename} · {e.chunk.location_label()}",
+                                 "evidence": [{"chunk_id": cid, "quote": e.quote}]})
+        if text:
+            items += refs        # 요청에 대한 답이 먼저
+        if src:
+            items.append({"text": f"이 업무가 나온 곳: {state.seen[src]} — {ws.chunk(src).filename}",
+                          "evidence": [{"chunk_id": src, "quote": state.seen[src]}]})
+        if not text:
+            items += refs
+        items += [{"text": f.message, "evidence": [{"chunk_id": c, "quote": q} for c, q in f.evidence]}
+                  for f in mine if f.severity == "info"]
+        return items[:MAX_ITEMS]
 
     # ── 추천 항목 만들기 (모든 항목은 확인한 근거와 원문 인용을 가진다) ──
     @staticmethod

@@ -9,7 +9,7 @@ Group Partitioning (해석에 의한 구현 — docs/proposal_mapping.md C절)
       1) 검색 범위 좁히기: 지금 보고 있는 사업 그룹의 순위를 전체 순위와 RRF로 합쳐 앞세우되,
          다른 사업·공통 자료(세칙, 이전 기수 결과보고서)도 빠지지 않게 한다 (증상 a2·a3)
       2) 다양성 조정: 상위 결과가 한 문서에 몰리지 않게 문서당 조각 수를 제한한다
-      3) 업무 보드를 부서·단계별로 묶는다 (task_group)
+      3) 국서별 업무 공간에서 업무를 (국서, 진행 단계)로 묶는다 (task_group, task_stage)
     사업 배정 (2단계):
       ① 이름 단계: 사업 이름의 글자 2-gram 이 '파일명 + 문서 제목 + 조각'에 절반 이상 나오면 배정 (확실한 것만)
       ② 그룹 단계: ①에서 정해진 자료로 사업 그룹마다 '말 분포'(TF-IDF 중심)를 만들고, 남은 자료를
@@ -23,6 +23,7 @@ Group Partitioning (해석에 의한 구현 — docs/proposal_mapping.md C절)
 from __future__ import annotations
 
 import copy
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
@@ -162,8 +163,9 @@ def material_group(c: Chunk) -> tuple[str, str]:
     return (c.project or COMMON, c.doc_type)
 
 
-def task_group(department: str, stage: str | None) -> tuple[str, str]:
-    return (department, stage or "준비")
+def task_group(department: str, title: str) -> tuple[str, str]:
+    """업무 그룹 = (국서, 진행 단계). 국서별 업무 공간이 이 기준으로 묶는다 (kgb/web/service.py dept_data)"""
+    return (department, task_stage(title))
 
 
 def group_counts(chunks: list[Chunk]) -> dict[tuple[str, str], int]:
@@ -208,3 +210,20 @@ class GroupedRetriever:
             if len(out) == k:
                 break
         return out
+
+
+# ── 업무 그룹: 국서 × 진행 단계 (국서별 업무 공간에서 묶는 기준) ──
+STAGES = ["기획", "준비", "집행", "정산"]
+_STAGE_RULES = [
+    ("정산", re.compile(r"정산|결산|결과\s*보고|보고서 제출|반납|회수|후기|설문|사유서|영수증")),
+    ("집행", re.compile(r"당일|운영|배부|리허설|설치|철거|진행|배치표|현장")),
+    ("기획", re.compile(r"기획안|초안|기획|아이디어|구상|안건")),
+]
+
+
+def task_stage(title: str) -> str:
+    """업무 제목으로 진행 단계를 정한다. 어느 규칙에도 안 걸리면 '준비'(구입·홍보·섭외 등 행사 전 일)"""
+    for stage, pat in _STAGE_RULES:
+        if pat.search(title):
+            return stage
+    return "준비"

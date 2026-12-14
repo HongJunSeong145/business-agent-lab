@@ -187,3 +187,52 @@ def test_llm_policy_loop_with_fake_client_masks_and_feeds_back_blocks(ws_all):
     assert "010-9999-8888" not in sent                               # 관찰에 든 전화번호는 가려서 보냈다
     second_turn = client.sent[1][-1]["content"]
     assert second_turn[0]["type"] == "tool_result" and second_turn[0]["is_error"] is True
+
+
+# ── 업무 도움 요청 (국서별 업무 공간) ──
+def _task_run(today, board, text="", idx=0):
+    ws = build_workspace(today, ["*"], board)
+    st = run_agent(ws, {"type": "task", "task_id": ws.board[idx].id, "text": text}, RulePolicy())
+    return ws, st
+
+
+def test_task_source_must_be_same_department():
+    """'축제 정산서·결과보고서 제출'(재정국)의 출처가 '홍보국 | 축제 포스터 시안 제출'로 잡히던 문제"""
+    ws, st = _task_run("2026-11-30", [{"title": "축제 정산서·결과보고서 제출", "department": "재정국", "due": "2026-12-04", "project": "가을축제"}])
+    src = st.seen[st.task_source]
+    assert "재정국" in src and "홍보국" not in src
+
+
+def test_task_without_text_is_not_treated_as_question():
+    """요청 없이 연 '학생회비 잔액 보고' 업무 → 담당자에게 그 보고 결과를 요구하지 않고 업무가 나온 결정을 보여 줌"""
+    ws, st = _task_run("2026-11-25", [{"title": "학생회비 잔액 보고", "department": "재정국", "due": "2026-12-01", "project": None}])
+    assert st.final["type"] == "recommend"
+    assert any("12월 1일(화)까지 보고" in it["text"] for it in st.final["items"])
+    for it in st.final["items"]:                                     # 모든 항목이 원문 인용으로 뒷받침됨
+        assert all(verify_quote(ws, e["chunk_id"], e["quote"]) for e in it["evidence"])
+
+
+def test_task_request_is_judged_on_the_request_not_the_title():
+    """업무 출처가 있어도 요청 자체의 근거가 없으면 답하지 않는다 (제목을 섞으면 출처 조각이 늘 걸림)"""
+    _, st = _task_run("2026-11-18", [{"title": "푸드트럭·부스 배치도 확정", "department": "집행국", "due": "2026-11-24", "project": "가을축제"}],
+                      "무대 공연 라인업은 누구야?")
+    assert st.final["type"] == "abstain" and "라인업" in st.final["message"]
+
+
+def test_task_findings_are_filtered_to_the_task():
+    from kgb.agent.checks import Finding, findings_for_task
+    fs = [Finding("no_receipt", "warn", "증빙 없음", []), Finding("pumui_late", "warn", "품의 늦음", []),
+          Finding("due_soon", "info", "'음향 리허설'(사무국) 이번 주 마감", [])]
+    assert [f.kind for f in findings_for_task(fs, "축제 정산서·결과보고서 제출")] == ["no_receipt"]
+    assert [f.kind for f in findings_for_task(fs, "교비 품의 공문 송부")] == ["pumui_late"]
+    assert [f.kind for f in findings_for_task(fs, "음향 리허설")] == ["due_soon"]
+
+
+def test_rule_policy_does_not_repeat_a_blocked_action(ws_all):
+    """차단된 행동을 다시 고르면 같은 행동을 반복하지 않고 이유를 남기고 끝낸다 (6스텝 강제 종료까지 가지 않음)"""
+    from kgb.agent.policy import Decision
+    class Stubborn(RulePolicy):
+        def _question(self, ws, state):
+            return Decision("recommend", {"items": [{"text": "x", "evidence": []}]}, "고집")
+    st = run_agent(ws_all, {"type": "question", "project": "", "text": "아무거나"}, Stubborn())
+    assert [s["status"] for s in st.steps] == ["blocked", "ok"] and st.final["type"] == "abstain"

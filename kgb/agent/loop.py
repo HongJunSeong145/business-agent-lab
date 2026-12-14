@@ -1,7 +1,7 @@
 """
 에이전트 루프: 관찰 → 선택(이유) → 차단 규칙 검사 → 실행 → 관찰 … → recommend / request_missing_info / abstain
 
-하는 일: 트리거(파일 업로드 또는 질문) 하나를 받아 최대 MAX_STEPS 스텝 동안 정책이 행동을 고르게 한다.
+하는 일: 트리거(파일 업로드, 질문, 업무 도움 요청) 하나를 받아 최대 MAX_STEPS 스텝 동안 정책이 행동을 고르게 한다.
     모든 스텝을 결정 기록(trace)으로 남긴다: 관찰 요약, 행동, 인자, 이유, 결과, 차단 여부, 걸린 시간.
     한도 안에 끝내지 못하면 abstain 으로 끝낸다(근거 없는 결론을 내지 않음).
 입력: Workspace, 트리거 dict, 정책(RulePolicy 또는 ClaudePolicy)
@@ -13,6 +13,7 @@ import time
 from datetime import date, timedelta
 
 from . import guards
+from .checks import task_source
 from .tools import RUNNERS, TERMINAL, RunState
 from .workspace import Workspace
 
@@ -29,6 +30,15 @@ def observe(ws: Workspace, state: RunState) -> str:
         lines.append(f"트리거: 파일 업로드 '{f.filename}' — {_TYPE_KO.get(f.doc_type, f.doc_type)}, 문서 날짜 {f.doc_date}, "
                      f"조각 {f.n_chunks}개, 사업: {f.project or '미배정'}")
         project = f.project
+    elif t["type"] == "task":
+        task = ws.task(t["task_id"])
+        project = task.project if task else ""
+        text = (t.get("text") or "").strip()
+        lines.append(f"트리거: 업무 도움 요청 — {t['task_id']} " + (
+            f"[{task.project}] {task.title} · {task.department} · 기한 {task.due} · {task.status}" if task else "(보드에 없는 업무)")
+            + (f" · 요청: \"{text}\"" if text else " · 요청 문구 없음: 이 업무를 하는 데 필요한 근거·주의점·참고 자료"))
+        src = next(((cid, q) for cid, q in state.seen.items() if state.task_source == cid), None)
+        lines.append(f"이 업무가 나온 곳: {src[0]} \"{src[1]}\"" if src else "이 업무가 나온 곳: 찾지 못함")
     else:
         project = t.get("project") or ""
         lines.append(f"트리거: 질문 (현재 사업: {project or '지정 안 됨'}) \"{t['text']}\"")
@@ -53,6 +63,12 @@ def observe(ws: Workspace, state: RunState) -> str:
 
 def run_agent(ws: Workspace, trigger: dict, policy, max_steps: int = guards.MAX_STEPS) -> RunState:
     state = RunState(trigger)
+    if trigger["type"] == "task":   # 업무의 출처는 트리거와 함께 관찰한 근거로 본다 (추천에서 인용 가능)
+        task = ws.task(trigger["task_id"])
+        src = task_source(ws.retriever.index, ws.chunks, task) if task else None
+        if src:
+            state.seen[src[0]] = src[1]
+            state.task_source = src[0]
     for _ in range(max_steps):
         obs = observe(ws, state)
         d = policy.decide(ws, state, obs)

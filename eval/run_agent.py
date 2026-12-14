@@ -30,6 +30,7 @@ from .corpus import DEMO, load_manifest, load_queries
 from .metrics import percentile
 
 SCENARIOS = Path(__file__).resolve().parent / "scenarios.json"
+TASK_SCENARIOS = Path(__file__).resolve().parent / "task_scenarios.json"
 
 
 def make_policy(live: bool):
@@ -68,13 +69,17 @@ def run_scenario(sc: dict, policy) -> dict:
     ws = build_workspace(sc["today"], sc["preload"], sc["board"], exclude=trig.get("file"))
     if trig["type"] == "upload":
         ws.add_file(DEMO / "files" / trig["file"])
+    if trig["type"] == "task":
+        trig["task_id"] = ws.board[trig.pop("task_index")].id
     t0 = time.perf_counter()
     st = run_agent(ws, trig, policy)
     ms = (time.perf_counter() - t0) * 1000
     acts = st.actions
     terminal = st.final["type"]
     ok = all(a in acts for a in sc["must_include"]) and terminal in sc["terminal"]
-    return {"sid": sc["sid"], "ok": ok, "actions": acts, "terminal": terminal, "steps": st.steps, "final": st.final,
+    missing = [x for x in sc.get("expect", []) if x not in _final_text(st.final)]
+    ok = ok and not missing
+    return {"sid": sc["sid"], "ok": ok, "missing": missing, "actions": acts, "terminal": terminal, "steps": st.steps, "final": st.final,
             "blocked": sum(s["status"] == "blocked" for s in st.steps), "ms": ms}
 
 
@@ -104,6 +109,40 @@ def eval_scenarios(lines: list[str], live: bool = False, repeat: int = 3) -> dic
         lines.append(_final_md(r["final"]))
     lines.append("</details>\n")
     return {"scores": scores, "runs": per_run}
+
+
+def _final_text(final: dict) -> str:
+    """결과에 보이는 모든 글 (추천 문장·근거 인용·메시지·요청 항목)"""
+    parts = [final.get("message", ""), *final.get("missing", [])]
+    for it in final.get("items", []):
+        parts.append(it["text"])
+        parts += [e.get("quote", "") for e in it["evidence"]]
+    return "\n".join(parts)
+
+
+def eval_task_scenarios(lines: list[str], live: bool = False, repeat: int = 3) -> dict:
+    """업무 도움 요청 시나리오 (구현 후 작성 — 동작 확인용, AC 가 아님)"""
+    data = json.loads(TASK_SCENARIOS.read_text(encoding="utf-8"))["scenarios"]
+    runs = repeat if live else 1
+    per_run = [[run_scenario(sc, make_policy(live)) for sc in data] for _ in range(runs)]
+    scores = [sum(r["ok"] for r in rs) for rs in per_run]
+    lines.append(f"## 업무 도움 요청 시나리오 ({len(data)}개, 정책: {'LLM(Claude)' if live else '규칙 기반'}, {runs}회) — 참고용\n")
+    lines.append("**구현 후 작성한 시나리오**라 AC 로 보지 않는다. 통과 = 필수 행동 + 허용 종료 + 결과에 기대한 글(출처·지적)이 들어 있음.\n")
+    lines.append(f"통과 평균 **{statistics.mean(scores):.1f}/{len(data)}**, 최소 **{min(scores)}/{len(data)}**\n")
+    lines.append("| 시나리오 | 결과 | 실행한 행동 | 끝 | 빠진 기대 글 |")
+    lines.append("|---|---|---|---|---|")
+    for sc, r in zip(data, per_run[0]):
+        lines.append(f"| {sc['sid']} {sc['title']} | {'통과' if r['ok'] else '**실패**'} | {' → '.join(r['actions'])} | "
+                     f"{r['terminal']} | {', '.join(r['missing']) or '-'} |")
+    lines.append("\n<details><summary>결정 기록(1회차)</summary>\n")
+    for sc, r in zip(data, per_run[0]):
+        lines.append(f"### {sc['sid']} {sc['title']}\n\n기대: {sc['why']}\n")
+        for s in r["steps"]:
+            lines.append(f"{s['step']}. **{s['action']}** [{s['status']}] — 이유: {s['reason']} → {s['result']}")
+        lines.append("")
+        lines.append(_final_md(r["final"]))
+    lines.append("</details>\n")
+    return {"scores": scores}
 
 
 def _final_md(final: dict) -> str:

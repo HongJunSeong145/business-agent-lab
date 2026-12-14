@@ -180,19 +180,50 @@ def event_dates(chunks: list[Chunk], project: str, fallback_year: int) -> list[t
     return out
 
 
-def find_source(index, chunks: list[Chunk], project: str, title: str) -> tuple[str, str] | None:
-    """보드 업무의 출처(회의 결정·업무 지시)를 찾는다"""
+def find_source(index, chunks: list[Chunk], project: str, title: str, department: str | None = None) -> tuple[str, str] | None:
+    """보드 업무의 출처(회의 결정·업무 지시·기획안 일정)를 찾는다.
+    줄에 국서 이름이 적혀 있는데 담당 국서가 아니면 출처가 아니다 ('축제 정산서 제출'(재정국)이 '홍보국 | 축제 포스터 시안 제출'에 걸리던 문제)"""
     want = set(re.findall(r"[가-힣A-Za-z0-9]{2,}", title))
     best, best_s = None, 0.0
-    for c in project_chunks(chunks, project):
+    for c in (project_chunks(chunks, project) if project else chunks):   # 사업 없는 업무(공통)는 전체에서
         if c.part not in ("결정", "업무지시", "일정"):
             continue
         for ln in lines_of(c.text):
+            depts = set(_DEPT_RE.findall(ln))
+            if department and depts and department not in depts:
+                continue
             got = sum(1 for w in want if w in ln)
             s = got / len(want) if want else 0
             if s > best_s:
                 best, best_s = (c.chunk_id, ln), s
     return best if best_s >= 0.5 else None
+
+
+def task_source(index, chunks: list[Chunk], task) -> tuple[str, str] | None:
+    """업무가 나온 곳(회의 결정·업무 지시·기획안 일정). 업무에 출처가 저장돼 있으면 그것, 없으면 제목으로 찾는다.
+    인용은 원문 그대로의 글로 (cite)"""
+    by_id = {c.chunk_id: c for c in chunks}
+    if task.source and task.source in by_id:
+        c = by_id[task.source]
+        return c.chunk_id, cite(c, best_line(c, task.title))
+    found = find_source(index, chunks, task.project, task.title, task.department)
+    return (found[0], cite(by_id[found[0]], found[1])) if found else None
+
+
+# 업무 제목에 이런 말이 있으면 → 이 종류의 점검 결과가 그 업무에 해당한다 (학생회 재정 절차 기준)
+TASK_TOPICS = [
+    (re.compile(r"정산|결산|결과\s*보고|영수증|증빙|사유서"),
+     {"settle_due", "no_receipt", "overspend", "total_over", "source_over", "unplanned", "total_ok"}),
+    (re.compile(r"품의|공문"), {"pumui_late", "pumui_missing", "pumui_due", "pumui_ok"}),
+    (re.compile(r"단운위|학생회비"), {"danunwi_missing", "danunwi_ok"}),
+    (re.compile(r"예산|구입|구매|견적|비교표|발주|계약"), {"overspend", "total_over", "source_over", "no_plan", "unplanned"}),
+]
+
+
+def findings_for_task(findings: list[Finding], title: str) -> list[Finding]:
+    """사업 전체 점검 결과 중 이 업무에 해당하는 것: 업무 이름이 나오는 지적(기한 지남·행사 뒤 마감 등) + 업무 주제에 맞는 종류"""
+    kinds = set().union(*[k for pat, k in TASK_TOPICS if pat.search(title)]) if title else set()
+    return [f for f in findings if f"'{title}'" in f.message or f.kind in kinds]
 
 
 # ── 점검 ─────────────────────────────────────────────────────────────────────
@@ -341,7 +372,7 @@ def check_board(chunks: list[Chunk], board: list, project: str, today: date, ind
         if t.project not in (project, None, "") or t.status == "done" or not t.due:
             continue
         due = date.fromisoformat(t.due)
-        src = find_source(index, chunks, project, t.title)
+        src = find_source(index, chunks, project, t.title, t.department)
         ev = [src] if src else [(f"board:{t.id}", f"{t.title} · {t.department} · 기한 {t.due} · {t.status}")]
         if due < today:
             out.append(Finding("overdue", "warn", f"'{t.title}'({t.department}) 기한 {due:%m/%d}이 {(today - due).days}일 지났는데 완료되지 않음 → 가장 먼저 처리", ev))

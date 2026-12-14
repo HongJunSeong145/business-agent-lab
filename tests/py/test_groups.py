@@ -36,3 +36,11 @@ def test_group_search_keeps_common_rules_reachable():
     g = GroupedRetriever(load_chunks())
     hits = g.search("예산보다 돈을 더 쓰면 어떤 절차가 필요해?", project="가을축제", k=10)
     assert any(h.chunk.doc_type == "rule" for h in hits)
+
+
+def test_task_stage_groups_department_work():
+    from kgb.groups import task_group
+    assert task_group("재정국", "축제 정산서·결과보고서 제출") == ("재정국", "정산")
+    assert task_group("사무국", "음향 리허설") == ("사무국", "집행")
+    assert task_group("기획국", "사전 설명회 기획안 초안") == ("기획국", "기획")
+    assert task_group("재정국", "간식 구입 리스트·최저가 비교표") == ("재정국", "준비")

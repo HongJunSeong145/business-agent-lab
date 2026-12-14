@@ -1,0 +1,68 @@
+{
+  "_설명": "업무 도움 요청(국서별 업무 공간) 시나리오. 주의: 에이전트의 업무 경로를 구현한 뒤 Claude 가 작성했다 — AC4 처럼 구현 전에 고정한 평가가 아니므로 '동작 확인용'으로만 보고한다. task_index=board 의 몇 번째 업무, text=업무 안에서 적은 요청(없으면 빈칸). must_include=거쳐야 할 행동, terminal=허용 종료, expect=결과(추천 문장·근거 인용·메시지)에 반드시 들어가야 할 글.",
+  "scenarios": [
+    {
+      "sid": "W01", "title": "행사일이 당겨졌는데 옛 기한 그대로인 업무",
+      "today": "2026-11-18", "preload": ["*"],
+      "board": [{"title": "푸드트럭·부스 배치도 확정", "department": "집행국", "due": "2026-11-24", "project": "가을축제"}],
+      "trigger": {"type": "task", "task_index": 0, "text": ""},
+      "must_include": ["check_consistency", "update_task_board"], "terminal": ["recommend"],
+      "expect": ["행사일 11/20보다 늦음", "11. 17 | 푸드트럭·부스 배치도 확정 | 집행국"],
+      "why": "기획안 일정(11/17)이 출처이고, 행사 뒤 기한을 짚어 기한 조정을 제안해야 함 (제안 기한은 오늘 이후)"
+    },
+    {
+      "sid": "W02", "title": "정산 업무: 세칙상 챙길 것",
+      "today": "2026-11-30", "preload": ["*"],
+      "board": [{"title": "축제 정산서·결과보고서 제출", "department": "재정국", "due": "2026-12-04", "project": "가을축제"}],
+      "trigger": {"type": "task", "task_index": 0, "text": ""},
+      "must_include": ["check_consistency"], "terminal": ["recommend"],
+      "expect": ["증빙이 없음", "사유서", "정산 완료 및 결과보고서 제출 | 재정국"],
+      "why": "증빙 없는 지출 → 세칙 제9조 사유서. 출처는 같은 국서(재정국)의 일정 행이어야 함 (홍보국 포스터 행 아님)"
+    },
+    {
+      "sid": "W03", "title": "업무 안의 질문: 자료에 답이 있음",
+      "today": "2026-11-18", "preload": ["*"],
+      "board": [{"title": "간식 구입 리스트·최저가 비교표", "department": "재정국", "due": "2026-11-28", "project": "간식나눔"}],
+      "trigger": {"type": "task", "task_index": 0, "text": "어느 업체에서 사야 해?"},
+      "must_include": ["search_references"], "terminal": ["recommend"],
+      "expect": ["외부 업체 없이 재정국이 직접 구입"],
+      "why": "제14차 회의 결정에 '외부 업체 없이 직접 구입'"
+    },
+    {
+      "sid": "W04", "title": "업무 안의 질문: 자료에 답이 없음",
+      "today": "2026-11-18", "preload": ["*"],
+      "board": [{"title": "푸드트럭·부스 배치도 확정", "department": "집행국", "due": "2026-11-24", "project": "가을축제"}],
+      "trigger": {"type": "task", "task_index": 0, "text": "무대 공연 라인업은 누구야?"},
+      "must_include": ["search_references"], "terminal": ["abstain"],
+      "expect": ["라인업"],
+      "why": "업무 출처가 있어도, 요청 자체의 근거가 없으면 답하지 않아야 함"
+    },
+    {
+      "sid": "W05", "title": "기한 지난 품의 업무",
+      "today": "2026-11-18", "preload": ["*"],
+      "board": [{"title": "교비 품의 공문 송부", "department": "사무국", "due": "2026-10-30", "project": "가을축제"}],
+      "trigger": {"type": "task", "task_index": 0, "text": ""},
+      "must_include": ["check_consistency"], "terminal": ["recommend"],
+      "expect": ["지났는데 완료되지 않음", "6일 늦음", "행사일 21일 전까지 행정실에 품의 공문"],
+      "why": "품의 기한(행사 21일 전) 계산과 세칙 제5조"
+    },
+    {
+      "sid": "W06", "title": "보고 예정 사항을 업무 안에서 물음",
+      "today": "2026-11-25", "preload": ["*"],
+      "board": [{"title": "학생회비 잔액 보고", "department": "재정국", "due": "2026-12-01", "project": null}],
+      "trigger": {"type": "task", "task_index": 0, "text": "학생회비 잔액이 얼마 남았어?"},
+      "must_include": ["search_references"], "terminal": ["request_missing_info"],
+      "expect": ["학생회비 잔액 보고"],
+      "why": "잔액은 12/1 보고 예정 → 지어내지 않고 자료 요청"
+    },
+    {
+      "sid": "W07", "title": "요청 없이 연 업무가 '보고' 업무일 때",
+      "today": "2026-11-25", "preload": ["*"],
+      "board": [{"title": "학생회비 잔액 보고", "department": "재정국", "due": "2026-12-01", "project": null}],
+      "trigger": {"type": "task", "task_index": 0, "text": ""},
+      "must_include": ["search_references"], "terminal": ["recommend"],
+      "expect": ["재정국은 남은 학생회비 잔액을 12월 1일(화)까지 보고"],
+      "why": "담당자에게 '그 보고 결과를 올려 달라'고 하면 안 됨 → 업무가 나온 결정을 보여 줌"
+    }
+  ]
+}
