@@ -20,8 +20,9 @@ def test_minutes_agendas_are_assigned_separately():
     chunks = load_chunks()
     assign_projects(chunks)
     m14 = [c for c in chunks if c.filename.startswith("제14차") and c.part == "결정"]
-    by_agenda = {c.section.split("> ")[-1][:8]: c.project for c in m14}
-    assert by_agenda["1. 기말고사"] == "간식나눔" and by_agenda["2. 학생회실"] == COMMON
+    snack = next(c for c in m14 if "기말고사 간식" in c.section)
+    supplies = next(c for c in m14 if "비품 정리" in c.section)
+    assert snack.project == "간식나눔" and supplies.project == COMMON
 
 
 def test_settlement_without_title_joins_its_project_group():
