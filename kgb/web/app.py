@@ -444,7 +444,7 @@ def api_dept(name: str, user: str = Depends(current_user), db: Session = Depends
 def api_run(rid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
     run = db.get(AgentRun, rid) or _404()
     return {"id": run.id, "policy": run.policy, "today": run.today, "trigger": run.trigger, "final": run.final,
-            "steps": [{"step": s.step, "action": s.action, "args": s.args, "reason": s.reason, "result": s.result,
+            "steps": [{"step": s.step, "observation": s.observation, "action": s.action, "args": s.args, "reason": s.reason, "result": s.result,
                        "status": s.status, "ms": s.ms} for s in run.steps]}
 
 

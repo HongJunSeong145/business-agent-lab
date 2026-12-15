@@ -49,6 +49,9 @@ def _check_recommend(args: dict, state: RunState, ws: Workspace) -> str | None:
     items = args.get("items") or []
     if not items:
         return "추천 항목이 비어 있음"
+    if all(state.feedback.reason(it) for it in items):
+        return ("추천 항목이 모두 이전 피드백('이미 했음' 또는 이 맥락의 '관련 없음')으로 빠짐 — "
+                "다른 근거를 찾거나, 새로 권할 것이 없다고 abstain 할 것")
     for i, it in enumerate(items, 1):
         ev = it.get("evidence") or []
         if not ev:

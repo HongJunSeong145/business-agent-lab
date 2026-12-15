@@ -353,3 +353,59 @@ def test_agent_does_not_repeat_items_already_done_in_checklist(client):
     client.post(f"/tasks/{tid}/help", data={"text": ""})
     again = [it["text"] for it in client.get(f"/api/runs/{_last_run()}").json()["final"]["items"]]
     assert first[0]["text"] not in again and again
+
+
+# ── 피드백 → 다음 실행 ──
+def _fb(client, run_id, idx, kind):
+    assert client.post("/feedback", data={"run_id": run_id, "item_index": idx, "kind": kind}).json()["ok"]
+
+
+def test_feedback_is_read_by_the_agent_and_marked_items_are_not_repeated(client):
+    login(client)
+    tid = _task_id("정산 완료 및 결과보고서 제출")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    r1 = _last_run()
+    first = client.get(f"/api/runs/{r1}").json()["final"]["items"]
+    assert len(first) >= 2
+    _fb(client, r1, 0, "irrelevant")
+    _fb(client, r1, 1, "down")                      # 👎 하나로 근거 있는 항목을 숨기지 않는다
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    run = client.get(f"/api/runs/{_last_run()}").json()
+    again = [it["text"] for it in run["final"]["items"]]
+    assert first[0]["text"] not in again and first[1]["text"] in again
+    assert run["final"]["dropped_by_feedback"] == 1
+    assert "이전 피드백(이 맥락): 관련 없음 1 · 아님 1" in run["steps"][0]["observation"]
+    assert "이전 피드백으로 뺀 항목 1개" in run["steps"][-1]["result"]
+    page = client.get(f"/tasks/{tid}").text
+    assert 'data-testid="dropped-note"' in page and 'class="chip on" data-kind="irrelevant"' in page
+
+
+def test_irrelevant_stays_in_its_task_but_done_applies_everywhere():
+    from kgb.agent.feedback import view
+    item = {"text": "정산서 제출 기한: 12/04", "evidence": [{"chunk_id": "a.docx#3", "quote": "행사 후 14일 이내"}]}
+    rec = {"text": item["text"], "evidence": [["a.docx#3", "행사 후 14일 이내"]], "context": "task:T3"}
+    same, other = {"type": "task", "task_id": "T3"}, {"type": "task", "task_id": "T9"}
+    assert view([{**rec, "kind": "irrelevant"}], same).keep([item]) == []
+    assert view([{**rec, "kind": "irrelevant"}], other).keep([item]) == [item]
+    assert view([{**rec, "kind": "done"}], other).keep([item]) == []
+    reworded = {"text": "결과보고서·정산서는 12월 4일까지", "evidence": item["evidence"]}   # LLM 이 문장을 바꿔 써도 같은 근거면 같은 항목
+    assert view([{**rec, "kind": "done"}], same).keep([reworded]) == []
+    assert view([{**rec, "kind": "up"}], same).keep([item]) == [item]
+
+
+def test_when_every_found_item_was_marked_the_agent_says_so_instead_of_repeating(client):
+    login(client)
+    tid = _task_id("정산 완료 및 결과보고서 제출")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    seen = set()
+    for _ in range(4):                               # 다시 부를 때마다 새로 나온 항목을 모두 '이미 했음'으로
+        run = client.get(f"/api/runs/{_last_run()}").json()
+        if run["final"]["type"] != "recommend":
+            break
+        for i, it in enumerate(run["final"]["items"]):
+            seen.add(it["text"])
+            _fb(client, run["id"], i, "done")
+        client.post(f"/tasks/{tid}/help", data={"text": ""})
+    run = client.get(f"/api/runs/{_last_run()}").json()
+    assert run["final"]["type"] == "abstain" and "새로 권할 것이 없습니다" in run["final"]["message"]
+    assert run["steps"][-1]["status"] == "ok"        # 차단으로 끝난 것이 아니라 정책이 이유를 남기고 끝냄

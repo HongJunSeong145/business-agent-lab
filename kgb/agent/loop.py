@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 from datetime import date, timedelta
 
+from . import feedback as fb
 from . import guards
 from .checks import task_source
 from .tools import RUNNERS, TERMINAL, RunState
@@ -53,6 +54,8 @@ def observe(ws: Workspace, state: RunState) -> str:
         docs = ws.project_docs(project)
         lines.append(f"사업 '{project}' 자료: " + (", ".join(f"{_TYPE_KO.get(k, k)} {v}" for k, v in docs.items()) or "없음")
                      + ("" if docs.get("plan") else " (기획안 없음)"))
+    if state.feedback.summary():
+        lines.append(state.feedback.summary())
     lines.append(f"전체 자료 {len(ws.files)}개: " + ", ".join(f"{n}[{f.project or '미배정'}]" for n, f in ws.files.items()))
     open_tasks = [x for x in ws.board if x.status != "done"]
     overdue = [x for x in open_tasks if x.due and date.fromisoformat(x.due) < ws.today]
@@ -70,6 +73,7 @@ def observe(ws: Workspace, state: RunState) -> str:
 
 def run_agent(ws: Workspace, trigger: dict, policy, max_steps: int = guards.MAX_STEPS) -> RunState:
     state = RunState(trigger)
+    state.feedback = fb.view(ws.feedback, trigger)   # 이전 추천에 남긴 '이미 했음'·'관련 없음'은 다시 권하지 않는다
     if trigger["type"] == "task":   # 업무의 출처는 트리거와 함께 관찰한 근거로 본다 (추천에서 인용 가능)
         task = ws.task(trigger["task_id"])
         src = task_source(ws.retriever.index, ws.chunks, task) if task else None

@@ -53,6 +53,7 @@ class Workspace:
         self.files: dict[str, FileInfo] = {}
         self.board: list[Task] = list(board or [])
         self.proposals: list[dict] = []
+        self.feedback: list[dict] = []      # 이전 추천에 남긴 피드백 (feedback.py 형식, 웹 서비스가 채움)
         self._retriever: GroupedRetriever | None = None
 
     # ── 자료 넣기 ──

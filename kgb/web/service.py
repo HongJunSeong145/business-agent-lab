@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from kgb.agent.checks import SETTLE_DAYS, event_dates, rule_line, task_source
+from kgb.agent.feedback import context_key
 from kgb.agent.loop import run_agent
 from kgb.agent.tools import evidence_card
 from kgb.agent.policy import RulePolicy
@@ -37,7 +38,7 @@ from kgb.ingest.parse import ParsedDoc, UnsupportedFormat, parse_file
 
 from . import collab
 from .collab import log
-from .db import AgentRun, AgentStep, Document, Proposal, TaskRow
+from .db import AgentRun, AgentStep, Document, Feedback, Proposal, TaskRow
 
 ALLOWED = {".pdf", ".docx", ".xlsx", ".hwpx", ".txt", ".md"}
 MAX_BYTES = 10 * 1024 * 1024
@@ -111,8 +112,29 @@ def make_policy():
     return RulePolicy()
 
 
+def feedback_records(db: Session) -> list[dict]:
+    """이전 추천 항목에 남긴 피드백 → 에이전트가 읽는 형식 (항목 문장·근거·맥락). 항목이 없어진 기록은 버린다"""
+    out = []
+    for f, run in db.execute(select(Feedback, AgentRun).join(AgentRun, Feedback.run_id == AgentRun.id).order_by(Feedback.id)):
+        items = (run.final or {}).get("items") or []
+        if (run.final or {}).get("type") != "recommend" or not 0 <= f.item_index < len(items):
+            continue
+        it = items[f.item_index]
+        out.append({"kind": f.kind, "text": it["text"], "context": context_key(run.trigger),
+                    "evidence": [[e["chunk_id"], e["quote"]] for e in it.get("evidence", [])]})
+    return out
+
+
+def feedback_for(db: Session, run_ids: list[int]) -> dict[tuple[int, int], str]:
+    """화면에서 버튼 상태를 보여 주기 위한 (실행 id, 항목 번호) → 피드백 종류"""
+    if not run_ids:
+        return {}
+    return {(f.run_id, f.item_index): f.kind for f in db.scalars(select(Feedback).where(Feedback.run_id.in_(run_ids)))}
+
+
 def run_and_save(db: Session, trigger: dict, user: str | None, policy=None) -> AgentRun:
     ws = build_workspace(db)
+    ws.feedback = feedback_records(db)
     policy = policy or make_policy()
     st = run_agent(ws, trigger, policy)
     if trigger["type"] == "upload":
@@ -247,10 +269,12 @@ def task_data(db: Session, tid: int) -> dict | None:
     runs = [r for r in db.scalars(select(AgentRun).order_by(AgentRun.id.desc()).limit(200))
             if r.trigger.get("type") == "task" and r.trigger.get("task_id") == f"T{t.id}"]
     items = collab.checklists(db, [t.id]).get(t.id, [])
+    thread = collab.thread(db, t.id)
     return {"t": t, "stage": task_group(t.department, t.title)[1], "state": _due_state(t, today()),
             "due_label": collab.due_label(t.due, today())[1], "source": evidence_card(ws, *src) if src else None,
-            "runs": runs, "checklist": items, "progress": collab.progress(t, items), "thread": collab.thread(db, t.id),
-            "in_checklist": {(c.run_id, c.text) for c in items}}
+            "runs": runs, "checklist": items, "progress": collab.progress(t, items), "thread": thread,
+            "in_checklist": {(c.run_id, c.text) for c in items},
+            "feedback": feedback_for(db, [x["run"].id for x in thread if x["run"]])}
 
 
 def doc_for_chunk(db: Session, chunk_id: str) -> Document | None:

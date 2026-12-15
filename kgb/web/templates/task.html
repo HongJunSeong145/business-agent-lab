@@ -65,9 +65,15 @@
           <ol class="recs">{% for it in f["items"] %}{% set i = loop.index0 %}
             <li class="rec-item" data-testid="recommendation"><p class="rec">{{ it.text }}</p>
               {% for e in it.evidence[:1] %}{{ evidence_card(e, links) }}{% endfor %}
+              <div class="rec-actions">
               {% if (x.run.id, it.text | norm) in d.in_checklist %}<span class="pill">체크리스트에 있음</span>
               {% else %}<form method="post" action="/tasks/{{ t.id }}/checklist" class="inline"><input type="hidden" name="run_id" value="{{ x.run.id }}"><input type="hidden" name="item" value="{{ i }}"><button class="btn small" data-testid="to-checklist">+ 체크리스트에 추가</button></form>{% endif %}
+              <span class="fb" data-run="{{ x.run.id }}" data-item="{{ i }}">
+                {% for k, label in [('done', '이미 했음'), ('irrelevant', '관련 없음')] %}<button type="button" class="chip {{ 'on' if d.feedback.get((x.run.id, i)) == k }}" data-kind="{{ k }}" data-testid="fb-{{ k }}">{{ label }}</button>{% endfor %}
+              </span>
+              </div>
             </li>{% endfor %}</ol>
+          {% if f.dropped_by_feedback %}<p class="muted small" data-testid="dropped-note">이전에 ‘이미 했음’·‘관련 없음’으로 표시한 항목 {{ f.dropped_by_feedback }}개는 다시 넣지 않았습니다.</p>{% endif %}
         {% elif f.type == 'request_missing_info' %}
           <p>{{ f.message }}</p><ul>{% for m in f.missing %}<li>{{ m }}</li>{% endfor %}</ul>
         {% else %}<p>{{ f.message }}</p><p class="muted small">근거가 없는 일반론으로 빈칸을 채우지 않습니다.</p>{% endif %}

@@ -56,6 +56,12 @@ class RulePolicy:
             d = self._task(ws, state)
         else:
             d = self._question(ws, state)
+        if d.action == "recommend" and not d.args["items"] and state.feedback.dropped:
+            # 찾은 항목이 모두 '이미 했음'·'관련 없음'으로 표시됨 → 같은 말을 되풀이하지 않고 그렇다고 알린다
+            n = len(state.feedback.dropped)
+            return Decision("abstain", {"message": f"찾은 항목 {n}개가 모두 이전에 '이미 했음' 또는 '관련 없음'으로 표시돼 새로 권할 것이 없습니다. "
+                                                   "다른 것을 물어보시거나 새 자료를 올려 주세요."},
+                            f"근거 있는 항목 {n}개를 찾았지만 모두 이전 피드백으로 빠짐 → 되풀이하지 않고 종료")
         last = state.steps[-1] if state.steps else None
         if last and last["status"] == "blocked" and last["action"] == d.action:
             # 방금 차단된 행동을 또 고르지 않는다: 차단 이유를 그대로 남기고 끝낸다
@@ -175,7 +181,7 @@ class RulePolicy:
             # 요청 문구가 없으면 제목은 '질문'이 아니다: 답 형태(금액·날짜) 검사나 '보고 예정' 판정을 하지 않는다.
             # ('학생회비 잔액 보고' 업무에 "잔액 보고 결과를 올려 달라"고 답하던 문제 — 그 보고를 할 사람이 이 업무 담당)
             items = self._task_items(ws, state, t, text)
-            if items:
+            if items or state.feedback.dropped:
                 return Decision("recommend", {"items": items},
                                 f"업무의 출처·관련 자료·점검 결과로 정리 (이 업무에 걸린 점검 {len(mine)}건)")
             return Decision("abstain", {"message": f"'{t.title}'의 출처나 관련 자료를 올라온 자료에서 찾지 못했습니다."},
@@ -214,10 +220,10 @@ class RulePolicy:
                                  "evidence": [{"chunk_id": cid, "quote": e.quote}]})
         info = [{"text": f.message, "evidence": [{"chunk_id": c, "quote": q} for c, q in f.evidence]}
                 for f in mine if f.severity == "info"]
-        cited = {e["chunk_id"] for it in items for e in it["evidence"]}
+        cited = {e["chunk_id"] for it in items + info for e in it["evidence"]}   # 마감 점검이 같은 줄을 인용하면 그쪽이 더 많이 알려 줌
         source = ([{"text": f"이 업무가 나온 곳: {state.seen[src]} — {ws.chunk(src).filename}",
                     "evidence": [{"chunk_id": src, "quote": state.seen[src]}]}]
-                  if src and src not in cited else [])          # 앞 항목의 근거로 이미 보였으면 되풀이하지 않음
+                  if src and src not in cited else [])          # 다른 항목의 근거로 이미 보이면 되풀이하지 않음
         if text and DEADLINE_Q.search(text):
             items += info + refs + source   # 기한을 물으면 계산한 마감(예: 행사 후 14일 → 12/04)이 답
         elif text:
@@ -227,7 +233,7 @@ class RulePolicy:
         # 체크리스트에서 이미 끝낸 일은 다시 권하지 않는다 (모두 끝났으면 그대로 보여 줌 — 빈 답 대신)
         done = {" ".join(c["text"].split()) for c in (state.trigger.get("context") or {}).get("checklist", []) if c["done"]}
         left = [it for it in items if " ".join(it["text"].split())[:300] not in done]
-        return (left or items)[:MAX_ITEMS]
+        return state.feedback.keep(left or items)[:MAX_ITEMS]   # 피드백으로 뺀 것은 '모두 끝났을 때'도 다시 보이지 않음
 
     # ── 추천 항목 만들기 (모든 항목은 확인한 근거와 원문 인용을 가진다) ──
     @staticmethod
@@ -252,4 +258,4 @@ class RulePolicy:
             if p["op"] == "add":
                 items.append({"text": f"보드 추가 제안(승인 필요): [{p['department']}] {p['title']}" + (f" · 기한 {p['due']}" if p["due"] else ""),
                               "evidence": [{"chunk_id": p["source_chunk_id"], "quote": state.seen[p["source_chunk_id"]]}]})
-        return items[:MAX_ITEMS]
+        return state.feedback.keep(items)[:MAX_ITEMS]

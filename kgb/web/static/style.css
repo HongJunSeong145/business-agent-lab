@@ -193,3 +193,5 @@ aside { display: flex; flex-direction: column; gap: 12px; }
   .table thead { display: none; } .table tr { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .table td { border: 0; padding: 0; } .table td:first-child { grid-column: 1 / -1; font-weight: 500; }
 }
+.rec-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.rec-actions .fb { margin-top: 0; }

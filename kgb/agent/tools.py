@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from kgb.groups import COMMON
 
 from .checks import Finding, check_project
+from .feedback import FeedbackView
 from .evidence import SUFFICIENT_MIN, TOP_K, Evidence, Sufficiency, best_line, cite, judge, lines_of, quote_in_chunk, score_hits
 from .workspace import Task, Workspace
 
@@ -33,6 +34,7 @@ class RunState:
     proposals: list[dict] = field(default_factory=list)
     final: dict | None = None
     task_source: str | None = None                                # 업무 도움 요청일 때, 그 업무가 나온 조각 id
+    feedback: FeedbackView = field(default_factory=lambda: FeedbackView(""))   # 이전 피드백 (다시 권하지 않을 항목)
 
     @property
     def actions(self) -> list[str]:
@@ -187,11 +189,12 @@ def verify_quote(ws: Workspace, chunk_id: str, quote: str) -> bool:
 
 def recommend(ws: Workspace, state: RunState, items: list[dict]) -> ToolResult:
     out = []
-    for it in items:
+    for it in state.feedback.keep(items):     # '이미 했음'·같은 맥락의 '관련 없음'은 다시 권하지 않는다
         cards = [evidence_card(ws, e["chunk_id"], e["quote"]) for e in it["evidence"]]
         out.append({"text": it["text"], "evidence": cards})
-    state.final = {"type": "recommend", "items": out, "proposals": state.proposals}
-    return ToolResult(f"추천 {len(out)}건", {"items": out})
+    n = len(state.feedback.dropped)
+    state.final = {"type": "recommend", "items": out, "proposals": state.proposals, "dropped_by_feedback": n}
+    return ToolResult(f"추천 {len(out)}건" + (f" (이전 피드백으로 뺀 항목 {n}개)" if n else ""), {"items": out, "dropped_by_feedback": n})
 
 
 def request_missing_info(ws: Workspace, state: RunState, missing: list[str], message: str) -> ToolResult:
