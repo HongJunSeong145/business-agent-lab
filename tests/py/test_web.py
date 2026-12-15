@@ -430,3 +430,29 @@ def test_how_to_question_inside_a_task_is_answered_from_the_finance_rule(client)
     final = client.get(f"/api/runs/{_last_run()}").json()["final"]
     assert final["type"] == "recommend"
     assert any("영수증" in e["quote"] and e["file"] == "재정운영세칙_발췌.docx" for it in final["items"] for e in it["evidence"])
+
+
+def test_task_without_project_is_not_pulled_to_another_projects_event_day(client):
+    login(client)
+    client.post("/tasks", data={"title": "간식나눔 카드뉴스", "department": "홍보국", "project": "", "due": "2026-11-25"})
+    client.post("/ask", data={"text": "축제 정산 마무리하려면 뭐가 남았어?", "project": "가을축제"})
+    from sqlalchemy import select
+    from kgb.web.db import Proposal
+    with _db() as db:
+        titles = [p.payload["title"] for p in db.scalars(select(Proposal))]
+    assert "푸드트럭·부스 배치도 확정" in titles and "간식나눔 카드뉴스" not in titles
+
+
+def test_same_proposal_from_repeated_questions_shows_once_and_one_decision_settles_all(client):
+    login(client)
+    for _ in range(3):
+        client.post("/ask", data={"text": "축제 정산 마무리하려면 뭐가 남았어?", "project": "가을축제"})
+    board = client.get("/board").text
+    assert board.count("[집행국] 푸드트럭·부스 배치도 확정 · 2026-11-18") == 1 and "×3" in board
+    from sqlalchemy import select
+    from kgb.web.db import Proposal
+    with _db() as db:
+        pid = db.scalar(select(Proposal.id).where(Proposal.status == "pending"))
+    client.post(f"/proposals/{pid}/approve", data={"next": "/board"})
+    with _db() as db:
+        assert db.scalar(select(Proposal.id).where(Proposal.status == "pending")) is None

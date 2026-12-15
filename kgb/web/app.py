@@ -316,7 +316,7 @@ def doc_raw(did: int, user: str = Depends(current_user), db: Session = Depends(g
 @app.get("/board", response_class=HTMLResponse)
 def board(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
     tasks = db.scalars(select(TaskRow).order_by(TaskRow.due)).all()
-    pending = db.scalars(select(Proposal).where(Proposal.status == "pending").order_by(Proposal.id.desc())).all()
+    pending = collab.pending_proposals(db)
     return page(request, "board.html", tasks=tasks, pending=pending, today=service.today())
 
 

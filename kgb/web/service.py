@@ -158,10 +158,7 @@ def run_and_save(db: Session, trigger: dict, user: str | None, policy=None) -> A
     return run
 
 
-def proposal_key(x: dict) -> tuple:
-    """같은 내용의 제안인지: 여러 실행(질문·업무 도움)이 같은 기한 조정을 각각 제안할 수 있다"""
-    who = x.get("task_id") if x.get("op") == "update" else (x.get("title"), x.get("department"))
-    return x.get("op"), who, x.get("due")
+proposal_key = collab.proposal_key
 
 
 def decide_proposal(db: Session, pid: int, approve: bool, user: str | None, who: str | None = None) -> Proposal:
@@ -212,7 +209,7 @@ def home_data(db: Session) -> dict:
                   key=lambda t: t.due)
     runs = db.scalars(select(AgentRun).order_by(AgentRun.id.desc()).limit(20)).all()
     recs = [r for r in runs if r.final.get("type") == "recommend"][:4]
-    pending = db.scalars(select(Proposal).where(Proposal.status == "pending")).all()
+    pending = collab.pending_proposals(db)
     return {"today": t0, "projects": projects, "week": week, "recent": recs, "runs": runs[:8], "pending": len(pending),
             "common_docs": sum(1 for d in docs if d.project == COMMON), "unassigned": sum(1 for d in docs if not d.project)}
 
@@ -253,7 +250,7 @@ def dept_data(db: Session, dept: str) -> dict:
     ids = {f"T{t.id}" for t in tasks}
     runs = [r for r in db.scalars(select(AgentRun).order_by(AgentRun.id.desc()).limit(200))
             if r.trigger.get("type") == "task" and r.trigger.get("task_id") in ids][:6]
-    pending = [p for p in db.scalars(select(Proposal).where(Proposal.status == "pending")).all() if p.payload.get("department") == dept]
+    pending = collab.pending_proposals(db, dept)
     return {"dept": dept, "today": t0, "groups": groups, "stages": STAGES, "runs": runs, "pending": pending,
             "open": sum(t.status != "done" for t in tasks)}
 

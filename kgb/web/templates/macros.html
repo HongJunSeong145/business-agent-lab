@@ -40,6 +40,7 @@
 {% macro proposal_row(p, next) -%}{% set x = p.payload %}
 <li class="proposal" data-testid="pending-proposal"><span class="pill">{{ '새 업무' if x.op == 'add' else '기한 변경' }}</span>
   <span>[{{ x.department }}] {{ x.title }}{% if x.due %} · {{ x.due }}{% endif %}</span>
+  {% if p.same and p.same > 1 %}<span class="muted small" title="여러 번의 실행이 같은 제안을 냈습니다. 승인·거절하면 모두 함께 처리됩니다">×{{ p.same }}</span>{% endif %}
   <a class="small" href="/runs/{{ p.run_id }}">근거</a>
   <form method="post" action="/proposals/{{ p.id }}/approve"><input type="hidden" name="next" value="{{ next }}"><button class="btn small primary">승인</button></form>
   <form method="post" action="/proposals/{{ p.id }}/reject"><input type="hidden" name="next" value="{{ next }}"><button class="btn small">거절</button></form>

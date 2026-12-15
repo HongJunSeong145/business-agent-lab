@@ -1,5 +1,4 @@
 """파싱: 형식별로 글자와 원문 위치가 보존되는지, 읽지 못한 부분을 알려 주는지"""
-import zipfile
 
 import pytest
 

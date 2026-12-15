@@ -17,7 +17,7 @@ from kgb.groups import COMMON
 
 from .checks import Finding, check_project
 from .feedback import FeedbackView
-from .evidence import SUFFICIENT_MIN, TOP_K, Evidence, Sufficiency, best_line, cite, judge, lines_of, quote_in_chunk, score_hits
+from .evidence import SUFFICIENT_MIN, TOP_K, Evidence, Sufficiency, cite, judge, lines_of, quote_in_chunk, score_hits
 from .workspace import Task, Workspace
 
 TERMINAL = ("recommend", "request_missing_info", "abstain")

@@ -13,7 +13,7 @@
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from urllib.parse import quote, unquote
 
 from sqlalchemy import select
@@ -244,9 +244,28 @@ def today_view(db: Session, t0: date, dept: str | None = None) -> dict:
         q = q.where(TaskRow.department == dept)
     rows = task_rows(db, list(db.scalars(q)), t0)
     groups = [(key, name, [r for r in rows if r["group"] == key]) for key, name in GROUPS]
-    pending = [p for p in db.scalars(select(Proposal).where(Proposal.status == "pending").order_by(Proposal.id.desc()))
-               if not dept or p.payload.get("department") == dept]
-    return {"groups": [g for g in groups if g[2]], "open": len(rows), "pending": pending}
+    return {"groups": [g for g in groups if g[2]], "open": len(rows), "pending": pending_proposals(db, dept)}
+
+
+def proposal_key(x: dict) -> tuple:
+    """같은 내용의 제안인지: 여러 실행(질문·업무 도움)이 같은 기한 조정을 각각 제안할 수 있다"""
+    who = x.get("task_id") if x.get("op") == "update" else (x.get("title"), x.get("department"))
+    return x.get("op"), who, x.get("due")
+
+
+def pending_proposals(db: Session, dept: str | None = None) -> list[Proposal]:
+    """승인 대기 제안. 같은 제안은 한 줄로 (가장 최근 것, .same = 몇 번 나왔는지) — 하나를 승인하면 모두 처리된다"""
+    out: dict[tuple, Proposal] = {}
+    for p in db.scalars(select(Proposal).where(Proposal.status == "pending").order_by(Proposal.id.desc())):
+        if dept and p.payload.get("department") != dept:
+            continue
+        k = proposal_key(p.payload)
+        if k in out:
+            out[k].same += 1
+        else:
+            p.same = 1
+            out[k] = p
+    return list(out.values())
 
 
 def dept_status(db: Session, t0: date) -> list[dict]:
@@ -309,5 +328,3 @@ def ago(dt: datetime | None, now: datetime | None = None) -> str:
     return f"{s // 86400}일 전" if s < 86400 * 7 else dt.strftime("%m/%d")
 
 
-def week_ago() -> datetime:
-    return datetime.now() - timedelta(days=7)

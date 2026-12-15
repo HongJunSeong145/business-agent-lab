@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from kgb.groups import COMMON
@@ -384,7 +384,9 @@ def check_board(chunks: list[Chunk], board: list, project: str, today: date, ind
         ev = [src] if src else [(f"board:{t.id}", f"{t.title} · {t.department} · 기한 {t.due} · {t.status}")]
         if due < today:
             out.append(Finding("overdue", "warn", f"'{t.title}'({t.department}) 기한 {due:%m/%d}이 {(today - due).days}일 지났는데 완료되지 않음 → 가장 먼저 처리", ev))
-        elif event and due > event[0] >= today and not POST_EVENT.search(t.title):
+        elif event and t.project == project and due > event[0] >= today and not POST_EVENT.search(t.title):
+            # 사업이 정해지지 않은 업무는 이 사업의 행사일에 묶지 않는다 (자체 점검: 새로 만든 '간식나눔 카드뉴스'(사업 미정)를
+            # 가을축제 행사일 전으로 앞당기라고 제안함). 기한 지남·이번 주 마감은 사업과 상관없이 알린다
             # 새 기한: 기획안 일정표의 날짜 → 없으면 행사 3일 전. 오늘보다 앞이면 오늘(이미 지난 날짜는 제안하지 않음)
             new_due = max(_plan_date_for(chunks, project, t.title, today.year) or (event[0] - timedelta(days=3)), today)
             urgent = " (오늘 바로)" if new_due == today else ""
