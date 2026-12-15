@@ -178,7 +178,7 @@ def test_desktop_then_phone(server, browser):
     shot(page, "1440_task_help.png")
     help_url = task_url
     page.goto(task_url)
-    expect(page.locator("body")).to_contain_text("기한 2026-11-24")                     # 승인 전: 그대로
+    expect(page.get_by_test_id("task-props")).to_contain_text("2026-11-24")                     # 승인 전: 그대로
     # 달력: 승인 전 제안은 점선 '제안'으로, 행사일은 회의록·기획안에서 읽어 원문으로 이어짐
     page.goto(server + "/calendar?m=2026-11")
     day = lambda d: page.locator(f'td[data-date="{d}"]')                                # noqa: E731
@@ -193,7 +193,7 @@ def test_desktop_then_phone(server, browser):
     page.goto(help_url)
     page.get_by_test_id("approve").first.click()
     page.wait_for_url("**/tasks/*")                                                       # 스레드에서 승인 → 그 자리로
-    expect(page.get_by_test_id("task-props")).to_contain_text("기한 2026-11-18")         # 승인 후: 오늘로 앞당김
+    expect(page.get_by_test_id("task-props")).to_contain_text("2026-11-18")         # 승인 후: 오늘로 앞당김
     expect(page.get_by_test_id("task-runs")).to_contain_text("업무 전체 도움 요청")
     page.goto(server + "/calendar?m=2026-11")
     expect(day("2026-11-18").locator(".k-task")).to_contain_text("배치도")              # 승인 → 보드 업무로

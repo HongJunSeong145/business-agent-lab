@@ -9,7 +9,7 @@
 <div class="props" data-testid="task-props">
   <span class="k">국서</span><span>{{ t.department }}</span>
   <span class="k">사업</span><span>{{ t.project or '공통·사업 미정' }} · 단계 {{ d.stage }}</span>
-  <span class="k">기한</span><span class="{{ 'warn' if d.state == 'overdue' }}">{% if t.due %}기한 {{ t.due }} · {{ d.due_label }}{% else %}없음{% endif %}</span>
+  <span class="k">기한</span><span class="{{ 'warn' if d.state == 'overdue' }}">{% if t.due %}{{ t.due }} · {{ d.due_label }}{% else %}없음{% endif %}</span>
   <span class="k">담당</span><span>{{ t.assignee or '미정' }}</span>
   <span class="k">상태</span><span>
     <form method="post" action="/tasks/{{ t.id }}/status" class="inline">
@@ -58,12 +58,12 @@
   {% for x in d.thread %}{% set a = x.a %}
     <li class="msg k-{{ a.kind }}" id="a{{ a.id }}">
       <div class="msg-head"><b>{{ a.actor }}</b> <span class="muted small">{{ a.created_at.strftime('%m/%d %H:%M') }}</span></div>
-      {% if x.run %}{% set f = x.run.final %}
+      {% if x.run and a.kind == 'agent' %}{% set f = x.run.final %}
       <div class="agent-reply" data-testid="agent-reply">
-        <div class="small">{{ final_badge(f) }} {{ a.text }} · <a href="/runs/{{ x.run.id }}">판단 과정 보기 ({{ x.run.steps | length }}단계)</a></div>
+        <div class="small">{{ final_badge(f) }}{% if f.type == 'recommend' %} {{ f["items"] | length }}건{% endif %}{% if x.proposals %} · 보드 제안 {{ x.proposals | length }}건{% endif %} · <a href="/runs/{{ x.run.id }}">판단 과정 보기 ({{ x.run.steps | length }}단계)</a></div>
         {% if f.type == 'recommend' %}
           <ol class="recs">{% for it in f["items"] %}{% set i = loop.index0 %}
-            <li class="rec-item" data-testid="recommendation"><p class="rec">{{ it.text }}</p>
+            <li class="rec-item" data-testid="recommendation"><p class="rec" title="{{ it.text }}">{{ it.text | rec_label(it.evidence) }}</p>
               {% for e in it.evidence[:1] %}{{ evidence_card(e, links) }}{% endfor %}
               <div class="rec-actions">
               {% if (x.run.id, it.text | norm) in d.in_checklist %}<span class="pill">체크리스트에 있음</span>
@@ -87,7 +87,7 @@
           </div>
         {% endfor %}
       </div>
-      {% else %}<p class="msg-text">{{ a.text }}</p>{% endif %}
+      {% else %}<p class="msg-text">{{ a.text }}{% if x.run_act %} · <a class="small" href="#a{{ x.run_act }}">제안한 에이전트 답 보기</a>{% elif x.run %} · <a class="small" href="/runs/{{ x.run.id }}">판단 과정</a>{% endif %}</p>{% endif %}
     </li>
   {% else %}<li class="muted small">아직 기록이 없습니다. 진행 상황을 메모로 남기거나 에이전트에게 물어보세요.</li>{% endfor %}
   </ol>

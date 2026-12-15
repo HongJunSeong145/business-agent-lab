@@ -252,7 +252,7 @@ def test_people_create_tasks_and_every_change_is_shared_as_news(client):
     tid = int(r.headers["location"].rsplit("/", 1)[1])
     home = client.get("/").text
     assert "간식 나눔 카드뉴스 초안" in home and "D-2" in home              # 이번 주 묶음
-    assert client.post("/tasks", data={"title": "", "department": "홍보국"}).status_code == 200   # 오류 화면
+    assert client.post("/tasks", data={"title": "", "department": "홍보국"}).status_code == 400   # 오류 화면
     client.post(f"/tasks/{tid}/edit", data={"title": "간식 나눔 카드뉴스 초안", "department": "홍보국", "project": "간식나눔",
                                            "due": "2026-11-21", "assignee": "가상국원"})
     client.post(f"/tasks/{tid}/comment", data={"text": "시안 2개 중 고르는 중"})
@@ -409,3 +409,24 @@ def test_when_every_found_item_was_marked_the_agent_says_so_instead_of_repeating
     run = client.get(f"/api/runs/{_last_run()}").json()
     assert run["final"]["type"] == "abstain" and "새로 권할 것이 없습니다" in run["final"]["message"]
     assert run["steps"][-1]["status"] == "ok"        # 차단으로 끝난 것이 아니라 정책이 이유를 남기고 끝냄
+
+
+def test_docs_page_is_the_document_list_and_missing_pages_explain_themselves(client):
+    login(client)
+    docs = client.get("/docs")
+    assert "Swagger" not in docs.text and "자료" in docs.text                 # FastAPI 기본 API 문서가 '자료' 화면을 가로채던 문제
+    assert client.get("/openapi.json").status_code == 404
+    for url in ("/tasks/9999", "/runs/9999", "/depts/없는국", "/docs/9999"):
+        r = client.get(url)
+        assert r.status_code == 404 and 'data-testid="error"' in r.text, url
+    assert client.get("/api/runs/9999").json() == {"error": "Not Found"}
+
+
+def test_how_to_question_inside_a_task_is_answered_from_the_finance_rule(client):
+    # 자체 사용 점검에서 찾은 잘못 차단: '처리'·'방법'(묻는 말)이 내용어로 세어져 세칙 근거가 있는데 막혔다
+    login(client)
+    tid = _task_id("정산 완료 및 결과보고서 제출")
+    client.post(f"/tasks/{tid}/help", data={"text": "정산할 때 영수증은 어떻게 처리해야 해?"})
+    final = client.get(f"/api/runs/{_last_run()}").json()["final"]
+    assert final["type"] == "recommend"
+    assert any("영수증" in e["quote"] and e["file"] == "재정운영세칙_발췌.docx" for it in final["items"] for e in it["evidence"])

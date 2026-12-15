@@ -20,10 +20,20 @@ document.addEventListener("click", (ev) => {
   b.replaceWith(a);
 });
 
+// 제출 중 표시: 누른 버튼에만. 다른 곳으로 보내는 버튼(메모 남기기)은 에이전트를 부르지 않으므로 '찾는 중'이라 하지 않는다.
+// 메모는 빈 글로 보낼 수 없다 (에이전트에게 묻기는 비워도 됨) → 오류 화면으로 넘어가지 않고 그 자리에서 알린다
 document.querySelectorAll("form[data-busy]").forEach((f) => {
-  f.addEventListener("submit", () => {
-    const b = f.querySelector("button");
-    if (b) { b.disabled = true; b.textContent = f.dataset.busy; }
+  f.addEventListener("submit", (ev) => {
+    const b = ev.submitter || f.querySelector("button");
+    const ta = f.querySelector("textarea");
+    if (b && b.hasAttribute("formaction") && ta && !ta.value.trim()) {
+      ev.preventDefault();
+      ta.setCustomValidity("메모를 적어 주세요.");
+      ta.reportValidity();
+      ta.addEventListener("input", () => ta.setCustomValidity(""), { once: true });
+      return;
+    }
+    if (b) { b.disabled = true; b.textContent = b.hasAttribute("formaction") ? "남기는 중…" : f.dataset.busy; }
   });
 });
 

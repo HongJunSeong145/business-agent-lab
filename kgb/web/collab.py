@@ -282,7 +282,9 @@ def thread(db: Session, task_id: int) -> list[dict]:
     props: dict[int, list[Proposal]] = {}
     for p in db.scalars(select(Proposal).where(Proposal.run_id.in_(list(runs)))):
         props.setdefault(p.run_id, []).append(p)
-    return [{"a": a, "run": runs.get(a.run_id), "proposals": props.get(a.run_id, [])} for a in acts]
+    answer = {a.run_id: a.id for a in acts if a.kind == "agent" and a.run_id}   # 승인·거절 기록 → 그 제안을 낸 에이전트 답으로
+    return [{"a": a, "run": runs.get(a.run_id), "proposals": props.get(a.run_id, []), "run_act": answer.get(a.run_id)}
+            for a in acts]
 
 
 def agent_context(db: Session, t: TaskRow) -> dict:

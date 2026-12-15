@@ -3,7 +3,7 @@
 {% block title %}실행 #{{ run.id }} · KGB_Agent{% endblock %}
 {% block body %}
 {% set f = run.final %}
-<p class="muted small"><a href="/">← 홈</a> · 실행 #{{ run.id }} · {{ run.created_at.strftime('%Y-%m-%d %H:%M') }} · 기준일 {{ run.today }} ·
+<p class="muted small">{% if run.trigger.type == 'task' and run.trigger.task_id %}<a href="/tasks/{{ run.trigger.task_id[1:] }}" data-testid="back-to-task">← 업무로 돌아가기</a>{% else %}<a href="/">← 홈</a>{% endif %} · 실행 #{{ run.id }} · {{ run.created_at.strftime('%Y-%m-%d %H:%M') }} · 기준일 {{ run.today }} ·
   정책 {{ 'Claude' if run.policy == 'llm' else '규칙 기반' }}</p>
 <h1 class="h1">{{ trigger_label(run.trigger) }}</h1>
 

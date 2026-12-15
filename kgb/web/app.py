@@ -24,6 +24,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -52,7 +53,8 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="KGB_Agent 2.0", lifespan=lifespan)
+app = FastAPI(title="KGB_Agent 2.0", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)   # /docs 는 '자료' 화면이다 (FastAPI 기본 API 문서가 가로채지 않게)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, PROJECTS=DEMO_PROJECTS, COMMON=COMMON,
@@ -60,6 +62,20 @@ templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, PROJECTS=DEMO
 templates.env.filters["masked"] = contacts_svc.masked
 templates.env.filters["ago"] = collab.ago
 templates.env.filters["norm"] = lambda x: " ".join((x or "").split())[:300]
+
+
+def rec_label(text: str, evidence: list[dict]) -> str:
+    """추천 문장이 바로 아래 근거 카드의 인용을 그대로 되풀이하면 앞의 이름표만 보인다
+    ('참고: <인용> — 파일 · 위치' → '참고', '12/04 마감 (D-16): <인용>' → '12/04 마감 (D-16)'). 인용이 없으면 문장 그대로"""
+    q = (evidence[0].get("quote") or "").strip() if evidence else ""
+    if q and q in text:
+        head = text.split(q, 1)[0].strip().rstrip(":").strip()
+        if head:
+            return "참고 자료" if head == "참고" else head
+    return text
+
+
+templates.env.filters["rec_label"] = rec_label
 templates.env.globals.update(TEAMS=collab.TEAMS, STATUS_KO=collab.STATUS_KO)
 
 
@@ -90,9 +106,10 @@ def current_user(request: Request) -> str:
     return u
 
 
-def page(request: Request, name: str, **ctx):
+def page(request: Request, name: str, status_code: int = 200, **ctx):
     return templates.TemplateResponse(request, name, {"user": read_cookie(request.cookies.get(COOKIE)),
-                                                      "me": collab.read_me(request.cookies.get(collab.ME_COOKIE)), **ctx})
+                                                      "me": collab.read_me(request.cookies.get(collab.ME_COOKIE)), **ctx},
+                                      status_code=status_code)
 
 
 def who(request: Request, user: str) -> str:
@@ -102,7 +119,18 @@ def who(request: Request, user: str) -> str:
 
 @app.exception_handler(collab.FormError)
 def _form_error(request: Request, exc: collab.FormError):
-    return page(request, "error.html", message=str(exc), back=request.headers.get("referer", "/"))
+    return page(request, "error.html", status_code=400, message=str(exc))
+
+
+_HTTP_KO = {404: "찾는 화면이 없습니다. 지워졌거나 주소가 바뀌었을 수 있습니다.", 400: "요청을 처리할 수 없습니다."}
+
+
+@app.exception_handler(StarletteHTTPException)
+def _http_error(request: Request, exc: StarletteHTTPException):
+    if request.url.path.startswith(("/api/", "/feedback")):   # 화면 밖(fetch) 요청만 JSON
+        return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+    return page(request, "error.html", status_code=exc.status_code,
+                message=_HTTP_KO.get(exc.status_code, f"오류가 났습니다 ({exc.status_code})."))
 
 
 # ── 로그인 ──
@@ -389,6 +417,8 @@ def depts(request: Request, user: str = Depends(current_user), db: Session = Dep
 
 @app.get("/depts/{name}", response_class=HTMLResponse)
 def dept(name: str, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    if name not in collab.TEAMS:
+        _404()
     st = next((x for x in collab.dept_status(db, service.today()) if x["name"] == name), None)
     return page(request, "dept.html", d=service.dept_data(db, name), depts=[x["name"] for x in service.dept_overview(db)],
                 status=st, feed=collab.feed(db, name, limit=10))
