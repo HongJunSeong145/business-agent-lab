@@ -32,7 +32,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from kgb.groups import COMMON, DEMO_PROJECTS
+from kgb.groups import COMMON
 from kgb.ingest.parse import UnsupportedFormat
 
 from . import collab
@@ -57,7 +57,7 @@ app = FastAPI(title="KGB_Agent 2.0", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)   # /docs 는 '자료' 화면이다 (FastAPI 기본 API 문서가 가로채지 않게)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
-templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, PROJECTS=DEMO_PROJECTS, COMMON=COMMON,
+templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, COMMON=COMMON,
                              CONTACT_CATEGORIES=contacts_svc.CATEGORIES)
 templates.env.filters["masked"] = contacts_svc.masked
 templates.env.filters["ago"] = collab.ago
@@ -107,6 +107,8 @@ def current_user(request: Request) -> str:
 
 
 def page(request: Request, name: str, status_code: int = 200, **ctx):
+    with SessionLocal() as s:            # 사업 목록은 DB 가 기준 (선택 칸·홈의 사업 진행에 쓰임)
+        ctx.setdefault("PROJECTS", collab.projects(s))
     return templates.TemplateResponse(request, name, {"user": read_cookie(request.cookies.get(COOKIE)),
                                                       "me": collab.read_me(request.cookies.get(collab.ME_COOKIE)), **ctx},
                                       status_code=status_code)
@@ -285,13 +287,25 @@ def feedback(run_id: int = Form(...), item_index: int = Form(...), kind: str = F
 @app.get("/docs", response_class=HTMLResponse)
 def docs_list(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
     docs = db.scalars(select(Document).order_by(Document.project, Document.doc_date)).all()
-    return page(request, "docs.html", docs=docs)
+    moved = request.query_params.get("moved")
+    return page(request, "docs.html", docs=docs, moved=int(moved) if moved and moved.isdigit() else None)
+
+
+@app.post("/projects")
+def project_create(request: Request, key: str = Form(""), name: str = Form(""), next: str = Form("/docs"),
+                   user: str = Depends(current_user), db: Session = Depends(get_db)):
+    try:
+        _, moved = service.create_project(db, key, name, who(request, user))
+    except service.ProjectError as e:
+        raise collab.FormError(str(e)) from None
+    dest = _local(next, "/docs")
+    return RedirectResponse(dest + ("&" if "?" in dest else "?") + f"moved={len(moved)}", status_code=303)
 
 
 @app.post("/docs/{did}/project")
 def doc_project(did: int, project: str = Form(...), user: str = Depends(current_user), db: Session = Depends(get_db)):
     d = db.get(Document, did) or _404()
-    if project not in DEMO_PROJECTS and project != COMMON:
+    if project not in collab.projects(db) and project != COMMON:
         raise HTTPException(400)
     d.project = project
     db.commit()

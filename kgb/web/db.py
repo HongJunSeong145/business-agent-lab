@@ -153,6 +153,17 @@ class Contact(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class Project(Base):
+    """사업. 사용자가 만든다 (시작할 때 비어 있음, 데모 자료를 넣을 때만 데모 사업이 들어감).
+    key = 짧은 이름(자료·업무에 붙는 값), name = 자료에서 찾을 이름들 (예: '가을 축제 온새미로')"""
+    __tablename__ = "kgb2_projects"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(40), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
 class Setting(Base):
     __tablename__ = "kgb2_settings"
     key: Mapped[str] = mapped_column(String(64), primary_key=True)

@@ -32,13 +32,13 @@ from kgb.agent.loop import run_agent
 from kgb.agent.tools import evidence_card
 from kgb.agent.policy import RulePolicy
 from kgb.agent.workspace import Task, Workspace
-from kgb.groups import COMMON, DEMO_PROJECTS, STAGES, assign_projects, task_group
+from kgb.groups import ASSIGN_MIN, COMMON, STAGES, assign_projects, assign_text, task_group
 from kgb.ingest.chunk import Chunk, chunk_document
 from kgb.ingest.parse import ParsedDoc, UnsupportedFormat, parse_file
 
 from . import collab
 from .collab import log
-from .db import AgentRun, AgentStep, Document, Feedback, Proposal, TaskRow
+from .db import AgentRun, AgentStep, Document, Feedback, Project, Proposal, TaskRow
 
 ALLOWED = {".pdf", ".docx", ".xlsx", ".hwpx", ".txt", ".md"}
 MAX_BYTES = 10 * 1024 * 1024
@@ -85,7 +85,7 @@ def save_upload(db: Session, filename: str, content: bytes, user: str | None) ->
 def build_workspace(db: Session) -> Workspace:
     rows = db.scalars(select(TaskRow)).all()
     board = [Task(t.title, t.department, t.due, t.status, t.project, t.source, id=f"T{t.id}") for t in rows]
-    ws = Workspace(today(), DEMO_PROJECTS, board)
+    ws = Workspace(today(), collab.projects(db), board)   # 사업 = DB 의 사업표 (사용자가 만든 것)
     docs = db.scalars(select(Document).order_by(Document.id)).all()
     assigned = [d for d in docs if d.project]
     for d in assigned:
@@ -110,6 +110,37 @@ def make_policy():
         if available():
             return ClaudePolicy()
     return RulePolicy()
+
+
+class ProjectError(ValueError):
+    pass
+
+
+def create_project(db: Session, key: str, name: str, who: str | None) -> tuple[Project, list[str]]:
+    """사업을 만든다. 아직 사업이 정해지지 않은(공통·미정) 자료 중 이 사업 이름이 충분히 나오는 것을 이 사업으로 옮긴다
+    (세칙·규정은 모든 사업의 기준이라 옮기지 않음). 반환: (사업, 옮긴 파일 이름들)"""
+    key = " ".join((key or "").split())
+    name = " ".join((name or "").split()) or key
+    if not key:
+        raise ProjectError("사업 이름을 적어 주세요.")
+    if len(key) > 40 or len(name) > 200:
+        raise ProjectError("사업 이름이 너무 깁니다 (짧은 이름 40자, 찾을 이름 200자).")
+    if key == COMMON or db.scalar(select(Project).where(Project.key == key)):
+        raise ProjectError(f"'{key}' 사업이 이미 있습니다.")
+    p = Project(key=key, name=name, created_by=who)
+    db.add(p)
+    moved = []
+    for d in db.scalars(select(Document).where((Document.project.is_(None)) | (Document.project == COMMON))):
+        if d.doc_type == "rule":
+            continue
+        _, cs = parse_document(d)
+        text = d.filename.rsplit(".", 1)[0].replace("_", " ") + "\n" + " ".join(c.text for c in cs)
+        if assign_text(text, {key: name}).score >= ASSIGN_MIN:
+            d.project = key
+            moved.append(d.filename)
+    log(db, who or "", "edit", f"사업 '{key}'을 만듦" + (f" — 자료 {len(moved)}개를 이 사업으로" if moved else ""))
+    db.commit()
+    return p, moved
 
 
 def feedback_records(db: Session) -> list[dict]:
@@ -198,7 +229,7 @@ def home_data(db: Session) -> dict:
     docs = db.scalars(select(Document)).all()
     tasks = db.scalars(select(TaskRow)).all()
     projects = []
-    for key, name in DEMO_PROJECTS.items():
+    for key, name in collab.projects(db).items():
         kinds = Counter(d.doc_type for d in docs if d.project == key)
         mine = [t for t in tasks if t.project == key]
         stage = "정산" if kinds.get("settlement") or kinds.get("report") else "준비" if kinds.get("plan") else "기획" if kinds else "시작 전"

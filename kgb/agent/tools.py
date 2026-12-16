@@ -131,7 +131,7 @@ def assign_group(ws: Workspace, state: RunState, filename: str) -> ToolResult:
 def check_consistency(ws: Workspace, state: RunState, project: str) -> ToolResult:
     if not project or project == COMMON:
         return ToolResult("사업 미지정", {"error": "점검할 사업 이름이 필요함", "projects": list(ws.projects)})
-    found = check_project(ws.chunks, ws.board, project, ws.today, ws.retriever.index)
+    found = check_project(ws.chunks, ws.board, project, ws.today, ws.retriever.index, ws.projects)
     for f in found:
         for cid, q in f.evidence:
             _remember(state, cid, q)

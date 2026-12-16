@@ -48,7 +48,8 @@ class FileInfo:
 class Workspace:
     def __init__(self, today: date, projects: dict[str, str] | None = None, board: list[Task] | None = None):
         self.today = today
-        self.projects = dict(projects or DEMO_PROJECTS)
+        # None 일 때만 데모 사업(평가·시나리오용). 빈 사업표 {} 는 '사업 없음' 그대로 — 데모 사업으로 바꾸지 않는다
+        self.projects = dict(DEMO_PROJECTS if projects is None else projects)
         self.chunks: list[Chunk] = []
         self.files: dict[str, FileInfo] = {}
         self.board: list[Task] = list(board or [])

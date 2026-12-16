@@ -456,3 +456,69 @@ def test_same_proposal_from_repeated_questions_shows_once_and_one_decision_settl
     client.post(f"/proposals/{pid}/approve", data={"next": "/board"})
     with _db() as db:
         assert db.scalar(select(Proposal.id).where(Proposal.status == "pending")) is None
+
+
+# ── 실제 사용: 데모 자료 없이 시작 ──
+@pytest.fixture()
+def empty(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'kgb.sqlite3'}")
+    monkeypatch.setenv("KGB_TODAY", "2026-11-18")
+    monkeypatch.setenv("KGB_POLICY", "rule")
+    monkeypatch.setenv("KGB_ADMIN_PASSWORD", "pw-for-tests")
+    from kgb.web import seed
+    from kgb.web.app import app
+
+    seed.main(["--user", "tester"])            # 배포와 같은 시작: 계정만, 데모 자료·데모 사업 없음
+    with TestClient(app) as c:
+        yield c
+
+
+def test_fresh_start_has_no_documents_or_projects_until_people_upload(empty):
+    login(empty)
+    from sqlalchemy import func, select
+    from kgb.web.db import Document, Project, TaskRow
+    with _db() as db:
+        assert db.scalar(select(func.count(Document.id))) == 0
+        assert db.scalar(select(func.count(Project.id))) == 0
+        assert db.scalar(select(func.count(TaskRow.id))) == 0
+    assert 'data-testid="docs-empty"' in empty.get("/docs").text
+    run = upload(empty, "제14차_정기회의록_20261117.docx")       # 사용자가 올린 회의록 하나만으로
+    assert "보드 추가 제안" in run.text
+    with _db() as db:
+        assert [d.filename for d in db.scalars(select(Document))] == ["제14차_정기회의록_20261117.docx"]
+    final = empty.get(f"/api/runs/{_last_run()}").json()["final"]
+    files = {e["file"] for it in final["items"] for e in it["evidence"]}
+    assert files == {"제14차_정기회의록_20261117.docx"}               # 근거도 올린 회의록에서만
+
+
+def test_creating_a_project_groups_matching_uploads_and_unlocks_project_tasks(empty):
+    login(empty)
+    upload(empty, "제14차_정기회의록_20261117.docx")
+    r = empty.post("/projects", data={"key": "간식나눔", "name": "기말고사 간식 나눔 꿀잠 키트", "next": "/docs"},
+                   follow_redirects=False)
+    assert r.headers["location"] == "/docs?moved=1"
+    assert 'data-testid="project-moved"' in empty.get(r.headers["location"]).text
+    from sqlalchemy import select
+    from kgb.web.db import Document
+    with _db() as db:
+        assert db.scalar(select(Document.project)) == "간식나눔"
+    assert empty.post("/projects", data={"key": "간식나눔"}).status_code == 400      # 같은 이름 두 번 안 됨
+    assert empty.post("/tasks", data={"title": "x", "department": "홍보국", "project": "없는사업"}).status_code == 400
+    assert empty.post("/tasks", data={"title": "카드뉴스", "department": "홍보국", "project": "간식나눔"},
+                      follow_redirects=False).status_code == 303
+
+
+def test_reset_once_clears_demo_data_only_once_and_keeps_contacts(client):
+    login(client)
+    client.post("/contacts", data={"category": "학교", "name": "가상 행정실", "phone": "044-000-0000"})
+    from sqlalchemy import func, select
+    from kgb.web import seed
+    from kgb.web.db import Contact, Document, Project
+    seed.main(["--user", "tester", "--reset-once", "t1"])
+    with _db() as db:
+        assert db.scalar(select(func.count(Document.id))) == 0 and db.scalar(select(func.count(Project.id))) == 0
+        assert db.scalar(select(func.count(Contact.id))) == 1
+    upload(client, "제14차_정기회의록_20261117.docx")
+    seed.main(["--user", "tester", "--reset-once", "t1"])          # 재시작: 같은 표시면 지우지 않음
+    with _db() as db:
+        assert db.scalar(select(func.count(Document.id))) == 1

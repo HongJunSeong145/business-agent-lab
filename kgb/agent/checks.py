@@ -112,9 +112,9 @@ def row_fields(text: str) -> dict[str, str]:
 
 
 # ── 자료 꺼내기 ──────────────────────────────────────────────────────────────
-def project_words(project: str) -> set[str]:
-    from kgb.groups import DEMO_PROJECTS
-    name = DEMO_PROJECTS.get(project, project)
+def project_words(project: str, names: dict[str, str] | None = None) -> set[str]:
+    """사업을 가리키는 낱말: 짧은 이름 + 자료에서 찾을 이름 (names = 작업 공간의 사업표)"""
+    name = (names or {}).get(project, project)
     return {w for w in re.findall(r"[가-힣A-Za-z]{2,}", name + " " + project)}
 
 
@@ -349,7 +349,7 @@ def check_pumui(chunks: list[Chunk], project: str, today: date) -> list[Finding]
     return [Finding("pumui_due", "info", f"{changed}교비 품의 공문 기한 {deadline:%m/%d} (D-{(deadline - today).days})", ev)]
 
 
-def check_danunwi(chunks: list[Chunk], project: str) -> list[Finding]:
+def check_danunwi(chunks: list[Chunk], project: str, names: dict[str, str] | None = None) -> list[Finding]:
     plan, budget = plan_budget(chunks, project)
     if plan is None:
         return []
@@ -358,7 +358,7 @@ def check_danunwi(chunks: list[Chunk], project: str) -> list[Finding]:
         return []
     rule = rule_line(chunks, "50만원", "단운위")
     # 단운위 결과 보고는 여러 사업을 함께 다뤄 '공통'으로 배정되기도 한다 → 공통 조각은 사업 이름이 나오는 줄만 인정
-    words = project_words(project)
+    words = project_words(project, names)
     ok = [(c, ln) for c in project_chunks(chunks, project, include_common=True) for ln in lines_of(c.text)
           if "단운위" in ln and re.search(r"승인|가결|통과", ln) and (c.project == project or any(w in ln for w in words))]
     if ok:
@@ -462,13 +462,14 @@ def _same_as_board(f: Finding, board: list) -> bool:
     return False
 
 
-def check_project(chunks: list[Chunk], board: list, project: str, today: date, index=None) -> list[Finding]:
+def check_project(chunks: list[Chunk], board: list, project: str, today: date, index=None,
+                  names: dict[str, str] | None = None) -> list[Finding]:
     board_found = check_board(chunks, board, project, today, index)
     deadlines = check_deadlines(chunks, project, today)
     for f in deadlines:
         f.same_as_board = _same_as_board(f, board)
     found = (check_budget(chunks, project) + check_receipts(chunks, project) + check_pumui(chunks, project, today)
-             + check_danunwi(chunks, project) + board_found + deadlines)
+             + check_danunwi(chunks, project, names) + board_found + deadlines)
     by_id = {c.chunk_id: c for c in chunks}
     for f in found:   # 인용문을 원문 그대로의 글로 (표 행을 다시 쓴 조각 → 원래 행)
         f.evidence = [(cid, cite(by_id[cid], q) if cid in by_id else q) for cid, q in f.evidence]

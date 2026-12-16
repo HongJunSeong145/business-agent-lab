@@ -60,8 +60,9 @@ services:
     plan: free
     region: singapore
     buildCommand: pip install .
-    # 시작 시: 계정 보장(비밀번호는 KGB_ADMIN_PASSWORD, 있는 계정은 유지) + 가상 데모 자료 적재(멱등) → 서버
-    startCommand: python -m kgb.web.seed --demo && uvicorn kgb.web.app:app --host 0.0.0.0 --port $PORT
+    # 시작 시: 계정 보장(비밀번호는 KGB_ADMIN_PASSWORD, 있는 계정은 유지) → 서버. 데모 자료는 넣지 않는다(사용자가 올린 자료만).
+    # --reset-once: 처음 배포 때 넣었던 데모 자료를 한 번만 걷어 낸다(같은 표시로는 다시 지우지 않음, 연락처는 유지)
+    startCommand: python -m kgb.web.seed --reset-once clean-20261216 && uvicorn kgb.web.app:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:

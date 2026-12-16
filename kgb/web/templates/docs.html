@@ -2,9 +2,33 @@
 {% block title %}자료 · KGB_Agent{% endblock %}
 {% block body %}
 <h1 class="h1">자료 <span class="muted small">{{ docs | length }}개</span></h1>
-<p class="muted small">사업 그룹은 에이전트가 정합니다. 틀렸으면 여기서 바꾸세요 — 이후 검색·점검에 바로 반영됩니다.</p>
+
+<form method="post" action="/upload" enctype="multipart/form-data" class="card upload-inline" data-busy="에이전트가 읽는 중…" data-testid="docs-upload">
+  <input type="file" name="file" required accept=".pdf,.docx,.xlsx,.hwpx,.txt" aria-label="올릴 파일">
+  <button class="btn primary">올리고 분석</button>
+  <span class="muted small">회의록을 올리면 업무 지시·결정에서 할 일과 기한을 뽑아 보드에 제안합니다(승인해야 들어감).</span>
+</form>
+
+<section class="card" data-testid="projects">
+  <h2 class="h3">사업 <span class="muted small">{{ PROJECTS | length }}개</span></h2>
+  {% if moved is not none %}<p class="small" data-testid="project-moved">사업을 만들었습니다{% if moved %} — 이름이 나오는 자료 {{ moved }}개를 이 사업으로 옮겼습니다{% endif %}.</p>{% endif %}
+  {% if PROJECTS %}
+  <ul class="chips">{% for k, v in PROJECTS.items() %}<li class="pill" title="자료에서 찾는 이름: {{ v }}">{{ k }}</li>{% endfor %}</ul>
+  {% else %}
+  <p class="muted small">아직 사업이 없습니다. 사업이 없어도 회의록의 할 일은 뽑히고(‘공통’), 사업을 만들면 그 이름이 나오는 자료가 묶여 사업별 점검(예산·기한)이 됩니다.</p>
+  {% endif %}
+  <form method="post" action="/projects" class="row wrap" data-testid="project-form">
+    <input name="key" required maxlength="40" placeholder="사업 이름 (예: 가을축제)" aria-label="사업 이름">
+    <input name="name" maxlength="200" placeholder="자료에 적힌 다른 이름 (예: 가을 축제 온새미로) — 선택" aria-label="자료에서 찾을 이름">
+    <input type="hidden" name="next" value="/docs">
+    <button class="btn">사업 만들기</button>
+  </form>
+</section>
+
+{% if docs %}
+<p class="muted small">사업은 자료에 적힌 사업 이름으로 정합니다. 틀렸으면 여기서 바꾸세요 — 이후 검색·점검에 바로 반영됩니다.</p>
 <table class="table">
-  <thead><tr><th>파일</th><th>종류</th><th>날짜</th><th>사업 그룹</th></tr></thead>
+  <thead><tr><th>파일</th><th>종류</th><th>날짜</th><th>사업</th></tr></thead>
   <tbody>
   {% for d in docs %}
   <tr>
@@ -13,7 +37,7 @@
     <td class="nowrap">{{ d.doc_date or '' }}</td>
     <td>
       <form method="post" action="/docs/{{ d.id }}/project" class="inline">
-        <select name="project" onchange="this.form.submit()" aria-label="사업 그룹">
+        <select name="project" onchange="this.form.submit()" aria-label="사업">
           {% if not d.project %}<option value="" selected>미배정</option>{% endif %}
           {% for k in PROJECTS %}<option value="{{ k }}" {{ 'selected' if d.project == k }}>{{ k }}</option>{% endfor %}
           <option value="{{ COMMON }}" {{ 'selected' if d.project == COMMON }}>{{ COMMON }}</option>
@@ -24,4 +48,7 @@
   {% endfor %}
   </tbody>
 </table>
+{% else %}
+<div class="card notice" data-testid="docs-empty"><p>아직 올린 자료가 없습니다. 위에서 회의록부터 올려 보세요.</p></div>
+{% endif %}
 {% endblock %}

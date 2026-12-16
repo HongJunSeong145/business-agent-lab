@@ -19,9 +19,9 @@ from urllib.parse import quote, unquote
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from kgb.groups import COMMON, DEMO_PROJECTS
+from kgb.groups import COMMON
 
-from .db import Activity, AgentRun, ChecklistItem, Proposal, TaskRow
+from .db import Activity, AgentRun, ChecklistItem, Project, Proposal, TaskRow
 
 DEPTS = ["기획국", "재정국", "사무국", "홍보국", "집행국"]
 OTHER_TEAMS = ["회장단"]          # 국서는 아니지만 업무를 맡는 곳
@@ -35,6 +35,11 @@ class FormError(ValueError):
 
 
 # ── 누가 ─────────────────────────────────────────────────────────────────────
+def projects(db: Session) -> dict[str, str]:
+    """사업 목록 {짧은 이름: 자료에서 찾을 이름}. DB 의 사업표가 기준 (코드에 박힌 목록 없음)"""
+    return {p.key: p.name for p in db.scalars(select(Project).order_by(Project.id))}
+
+
 def read_me(raw: str | None) -> dict | None:
     if not raw:
         return None
@@ -64,7 +69,7 @@ def log(db: Session, who: str, kind: str, text: str, department: str | None = No
 
 
 # ── 업무 만들기·고치기 ────────────────────────────────────────────────────────
-def _clean_task(form: dict) -> dict:
+def _clean_task(form: dict, db: Session) -> dict:
     title = " ".join((form.get("title") or "").split())
     if not title:
         raise FormError("업무 이름을 적어 주세요.")
@@ -74,7 +79,7 @@ def _clean_task(form: dict) -> dict:
     if dept not in TEAMS:
         raise FormError("담당 국서를 골라 주세요.")
     project = form.get("project") or None
-    if project and project not in DEMO_PROJECTS and project != COMMON:
+    if project and project not in projects(db) and project != COMMON:
         raise FormError("없는 사업입니다.")
     due = (form.get("due") or "").strip() or None
     if due:
@@ -87,7 +92,7 @@ def _clean_task(form: dict) -> dict:
 
 
 def create_task(db: Session, form: dict, who: str) -> TaskRow:
-    v = _clean_task(form)
+    v = _clean_task(form, db)
     t = TaskRow(**v, status="todo", updated_at=datetime.now())
     db.add(t)
     db.flush()
@@ -97,7 +102,7 @@ def create_task(db: Session, form: dict, who: str) -> TaskRow:
 
 
 def edit_task(db: Session, t: TaskRow, form: dict, who: str) -> TaskRow:
-    v = _clean_task(form)
+    v = _clean_task(form, db)
     names = {"title": "이름", "department": "국서", "project": "사업", "due": "기한", "assignee": "담당"}
     changes = [f"{names[k]} {getattr(t, k) or '없음'} → {x or '없음'}" for k, x in v.items() if (getattr(t, k) or None) != x]
     if changes:

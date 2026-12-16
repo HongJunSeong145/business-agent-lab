@@ -6,7 +6,8 @@
       (비밀번호를 코드·저장소에 적지 않는다)
     - --demo: data/demo/files 의 가상 자료를 DB 에 넣고 사업 그룹을 배정한다. 시연에서 직접 올릴 파일(--holdout)은 뺀다.
       KGB_TODAY 이후 날짜의 자료도 뺀다(평가와 같은 기준). 업무 보드에 데모 업무 몇 개를 넣는다.
-    - --reset: 자료·보드·실행 기록을 지운다 (계정은 유지)
+    - --reset: 자료·사업·보드·체크리스트·소식·실행 기록을 지운다 (계정·연락처는 유지)
+    - --reset-once 표시: 그 표시로 아직 지운 적이 없을 때만 한 번 지운다 (배포에서 데모 자료를 걷어 낼 때)
 입력: 명령행 인자, 환경 변수 DATABASE_URL·KGB_ADMIN_PASSWORD
 출력: DB
 """
@@ -22,7 +23,8 @@ from sqlalchemy import delete, select
 from kgb.groups import DEMO_PROJECTS, assign_projects
 
 from .auth import hash_password
-from .db import AgentRun, AgentStep, Document, Feedback, Proposal, SessionLocal, TaskRow, User, init_db
+from .db import (Activity, AgentRun, AgentStep, ChecklistItem, Document, Feedback, Project, Proposal, SessionLocal, Setting,
+                 TaskRow, User, init_db)
 from .service import parse_document, today
 
 DEMO_FILES = Path(__file__).resolve().parents[2] / "data" / "demo" / "files"
@@ -80,6 +82,9 @@ def load_demo(db, holdout: list[str]) -> int:
         kept.append(d)
         chunks += cs
     docs = kept
+    for key, name in DEMO_PROJECTS.items():   # 데모 자료를 넣을 때만 데모 사업을 만든다 (실제 사용은 빈 사업표에서 시작)
+        if not db.scalar(select(Project).where(Project.key == key)):
+            db.add(Project(key=key, name=name, created_by="seed"))
     for name, a in assign_projects(chunks, DEMO_PROJECTS).items():
         next(d for d in docs if d.filename == name).project = a.project
     db.add_all(docs)
@@ -91,9 +96,24 @@ def load_demo(db, holdout: list[str]) -> int:
 
 
 def reset(db) -> None:
-    for model in (Feedback, Proposal, AgentStep, AgentRun, TaskRow, Document):
+    """자료·사업·보드·체크리스트·소식·실행 기록을 지운다. 계정과 연락처(사용자가 직접 넣은 개인정보)는 남긴다"""
+    for model in (Feedback, Proposal, AgentStep, AgentRun, ChecklistItem, Activity, TaskRow, Document, Project):
         db.execute(delete(model))
     db.commit()
+
+
+def reset_once(db, token: str) -> bool:
+    """같은 표시(token)로는 한 번만 지운다. 배포 시작 명령에 넣어도 재시작(잠들었다 깨어남)마다 지우지 않게"""
+    s = db.get(Setting, "reset_token")
+    if s and s.value == token:
+        return False
+    reset(db)
+    if s:
+        s.value = token
+    else:
+        db.add(Setting(key="reset_token", value=token))
+    db.commit()
+    return True
 
 
 def main(argv=None):
@@ -101,12 +121,15 @@ def main(argv=None):
     ap.add_argument("--user", default=os.environ.get("KGB_ADMIN_USER", "council"))
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--reset", action="store_true")
+    ap.add_argument("--reset-once", default="", help="이 표시로 아직 지운 적이 없을 때만 한 번 지운다 (배포용)")
     ap.add_argument("--holdout", nargs="*", default=HOLDOUT, help="데모 자료 중 넣지 않을 파일 (시연에서 직접 업로드)")
     args = ap.parse_args(argv)
     init_db()
     db = SessionLocal()
     if args.reset:
         reset(db)
+    if args.reset_once and reset_once(db, args.reset_once):
+        print(f"자료를 한 번 비웠습니다 (표시: {args.reset_once}). 계정·연락처는 그대로입니다.")
     shown = ensure_user(db, args.user, os.environ.get("KGB_ADMIN_PASSWORD"))
     if args.demo:
         n = load_demo(db, args.holdout)

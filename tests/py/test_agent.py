@@ -87,7 +87,7 @@ def test_board_changes_are_proposals_only(ws_all):
 
 def test_consistency_findings_on_festival(ws_all):
     from kgb.agent.checks import check_project
-    found = {f.kind: f for f in check_project(ws_all.chunks, [], "가을축제", ws_all.today, ws_all.retriever.index)}
+    found = {f.kind: f for f in check_project(ws_all.chunks, [], "가을축제", ws_all.today, ws_all.retriever.index, ws_all.projects)}
     assert "no_receipt" in found and "412,000" in found["no_receipt"].message
     over = [f for f in check_project(ws_all.chunks, [], "가을축제", ws_all.today) if f.kind == "overspend" and "무대" in f.message]
     assert over and "10% 이내" in over[0].message                     # 9.1%: 변경 품의 대상 아님 (세칙 제5조)
