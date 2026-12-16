@@ -557,3 +557,55 @@ def test_uploading_minutes_in_another_layout_fills_the_calendar(empty):
     assert page.count("/approve") == 4 and "카드뉴스 제작" in page
     cal = empty.get("/?m=2026-12&scope=all").text.split('data-testid="home-calendar"')[1].split("</section>")[0]
     assert cal.count("k-proposal") >= 4 and "카드뉴스 제작" in cal.split('data-date="2026-12-16"')[1].split("</td>")[0]
+
+
+def test_detects_budget_manual_promo_and_closing_reports_by_name():
+    from kgb.ingest.chunk import detect_doc_type
+    assert detect_doc_type("예산서_신입생OT.xlsx", []) == "budget"
+    assert detect_doc_type("집행매뉴얼_축제_당일.docx", []) == "manual"
+    assert detect_doc_type("홍보_카드뉴스_1차.png", []) == "promo"
+    assert detect_doc_type("2학기_결산서.xlsx", []) == "settlement"
+    assert detect_doc_type("기획안_축제_예산포함.pdf", []) == "plan"            # 기획안이 먼저
+    assert detect_doc_type("재정운영세칙_예산편.docx", []) == "rule"            # 세칙이 예산보다 먼저
+
+
+def test_project_folder_groups_documents_by_kind_and_keeps_posters(empty):
+    """사업 폴더: 그 사업의 기획안·예산서·집행 매뉴얼·홍보자료가 종류별로. 포스터(PNG)는 보관만 하고 화면에서 바로 보인다"""
+    login(empty)
+    empty.post("/projects", data={"key": "신입생 OT", "name": "신입생 OT 새내기"})
+    budget = "신입생 OT 예산서\n| 항목 | 금액 |\n|---|---|\n| 대관 | 300,000원 |\n".encode()
+    r = empty.post("/upload", data={"project": "신입생 OT"}, files={"file": ("예산서_신입생OT.txt", budget)}, follow_redirects=False)
+    assert r.headers["location"].startswith("/runs/")                         # 읽는 형식은 에이전트가 읽음
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    r = empty.post("/upload", data={"project": "신입생 OT"}, files={"file": ("포스터_신입생OT.png", png)}, follow_redirects=False)
+    assert r.headers["location"].startswith("/projects/")                     # 이미지는 에이전트를 부르지 않고 폴더로
+    page = empty.get("/projects/신입생 OT").text
+    budget_sec = page.split('data-testid="folder-budget"')[1].split("</section>")[0]
+    promo_sec = page.split('data-testid="folder-promo"')[1].split("</section>")[0]
+    assert "예산서_신입생OT.txt" in budget_sec and "포스터_신입생OT.png" in promo_sec
+    from kgb.web.db import Document
+    with _db() as db:
+        did = db.query(Document).filter_by(filename="포스터_신입생OT.png").one().id
+    img = empty.get(f"/docs/{did}/raw?inline=1")
+    assert img.headers["content-type"] == "image/png" and img.headers["x-content-type-options"] == "nosniff"
+    assert 'data-testid="stored-file"' in empty.get(f"/docs/{did}").text
+    assert "신입생 OT" in empty.get("/docs").text.split('data-testid="project-folders"')[1].split("</section>")[0]
+    assert empty.get("/projects/없는사업").status_code == 404
+
+
+def test_fixing_a_document_kind_changes_how_the_agent_reads_it(empty):
+    """자동 분류가 '기타'여도 사람이 '기획안'으로 고치면 에이전트도 기획안으로 읽는다"""
+    login(empty)
+    text = "신입생 OT 계획\n1. 개요\n- 2027년 2월 신입생 OT\n".encode()
+    empty.post("/upload", files={"file": ("OT_계획_초안.txt", text)})
+    from kgb.web import service
+    from kgb.web.db import Document
+    with _db() as db:
+        d = db.query(Document).filter_by(filename="OT_계획_초안.txt").one()
+        assert d.doc_type == "other"
+        did = d.id
+    assert empty.post(f"/docs/{did}/type", data={"doc_type": "plan"}, follow_redirects=False).status_code == 303
+    assert empty.post(f"/docs/{did}/type", data={"doc_type": "nonsense"}).status_code == 400
+    with _db() as db:
+        ws = service.build_workspace(db)
+        assert ws.files["OT_계획_초안.txt"].doc_type == "plan"

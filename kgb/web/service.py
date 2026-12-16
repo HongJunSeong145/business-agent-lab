@@ -34,14 +34,21 @@ from kgb.agent.tools import evidence_card
 from kgb.agent.policy import RulePolicy
 from kgb.agent.workspace import Task, Workspace
 from kgb.groups import ASSIGN_MIN, COMMON, STAGES, assign_projects, assign_text, task_group
-from kgb.ingest.chunk import Chunk, chunk_document
+from kgb.ingest.chunk import Chunk, chunk_document, detect_doc_date, detect_doc_type
 from kgb.ingest.parse import ParsedDoc, UnsupportedFormat, parse_file
 
 from . import collab
 from .collab import log
 from .db import AgentRun, AgentStep, Document, Feedback, Project, Proposal, TaskRow
 
-ALLOWED = {".pdf", ".docx", ".xlsx", ".hwpx", ".txt", ".md"}
+READ = {".pdf", ".docx", ".xlsx", ".hwpx", ".txt", ".md"}            # 에이전트가 읽는 형식
+STORE_ONLY = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pptx"}      # 보관만 (포스터·카드뉴스·발표 자료): 사업 폴더에서 보고 내려받기
+ALLOWED = READ | STORE_ONLY
+UNASSIGNED = "미배정"
+# 사업 폴더에서 보여 줄 순서
+DOC_ORDER = [("plan", "기획안"), ("budget", "예산서"), ("manual", "집행 매뉴얼"), ("promo", "홍보자료"), ("minutes", "회의록"),
+             ("settlement", "정산·결산서"), ("report", "결과보고서"), ("rule", "세칙·규정"), ("other", "기타")]
+DOC_TYPES = dict(DOC_ORDER)
 MAX_BYTES = 10 * 1024 * 1024
 _parsed: dict[str, tuple[ParsedDoc, list[Chunk]]] = {}
 
@@ -55,43 +62,100 @@ def today() -> date:
     return date.fromisoformat(v) if v else datetime.now(KST).date()
 
 
+def readable(doc: Document) -> bool:
+    return Path(doc.filename).suffix.lower() not in STORE_ONLY
+
+
 def parse_document(doc: Document) -> tuple[ParsedDoc, list[Chunk]]:
-    key = hashlib.sha1(doc.filename.encode() + doc.content).hexdigest()
+    """DB 의 파일 → (원문 블록, 조각). 종류는 DB 에 저장된 것(사람이 고쳤으면 고친 것)을 따른다. 보관만 하는 형식은 빈 결과"""
+    if not readable(doc):
+        return ParsedDoc(doc.filename, "file"), []
+    key = hashlib.sha1(doc.filename.encode() + doc.content + (doc.doc_type or "").encode()).hexdigest()
     if key not in _parsed:
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / doc.filename
             p.write_bytes(doc.content)
             parsed = parse_file(p)
-        _parsed[key] = (parsed, chunk_document(parsed))
+        _parsed[key] = (parsed, chunk_document(parsed, doc.doc_type or None))
     parsed, cs = _parsed[key]
     return parsed, [copy.copy(c) for c in cs]
 
 
 def save_upload(db: Session, filename: str, content: bytes, user: str | None) -> Document:
-    """파일을 검사·저장한다. 사업은 정하지 않는다 (에이전트의 assign_group 이 정함)"""
+    """파일을 검사·저장한다. 읽는 형식은 사업을 정하지 않는다 (에이전트의 assign_group 이 정함).
+    보관만 하는 형식(이미지·PPTX)은 파일 이름으로 종류·사업을 짐작한다 (사람이 사업 폴더에서 바꿀 수 있음)"""
     name = Path(filename).name
     suffix = Path(name).suffix.lower()
     if suffix == ".hwp":
         raise UnsupportedFormat("HWP(구 형식)는 읽을 수 없습니다. 한글에서 '다른 이름으로 저장 → HWPX' 또는 PDF로 바꿔 올려 주세요.")
     if suffix not in ALLOWED:
-        raise UnsupportedFormat(f"지원하지 않는 형식입니다({suffix}). PDF, DOCX, XLSX, HWPX, TXT 를 올려 주세요.")
+        raise UnsupportedFormat(f"지원하지 않는 형식입니다({suffix}). 문서는 PDF, DOCX, XLSX, HWPX, TXT, "
+                                "홍보물은 PNG, JPG, PPTX 를 올려 주세요.")
     if len(content) > MAX_BYTES:
         raise UnsupportedFormat("10MB 보다 큰 파일은 올릴 수 없습니다.")
     doc = db.scalar(select(Document).where(Document.filename == name)) or Document(filename=name)
-    doc.content, doc.uploaded_by, doc.project = content, user, None
-    _, cs = parse_document(doc)          # 읽을 수 있는지 먼저 확인
-    doc.doc_type = cs[0].doc_type if cs else "other"
-    doc.doc_date = cs[0].doc_date if cs else None
+    doc.content, doc.uploaded_by, doc.project, doc.doc_type = content, user, None, None
+    if suffix in STORE_ONLY:
+        t = detect_doc_type(name, [])
+        doc.doc_type = t if t != "other" else "promo"
+        doc.doc_date = detect_doc_date(name, [])
+        stem = Path(name).stem.replace("_", " ")
+        a = assign_text(stem, collab.projects(db)) if collab.projects(db) else None
+        doc.project = a.project if a and a.score >= ASSIGN_MIN else None
+    else:
+        _, cs = parse_document(doc)          # 읽을 수 있는지 먼저 확인
+        doc.doc_type = cs[0].doc_type if cs else "other"
+        doc.doc_date = cs[0].doc_date if cs else None
     db.add(doc)
     db.commit()
     return doc
+
+
+def project_folders(db: Session) -> list[dict]:
+    """사업별 폴더 요약: 사업마다 종류별 자료 수. '공통'(세칙 등 모든 사업)과 '미배정'은 자료가 있을 때만"""
+    docs = db.scalars(select(Document)).all()
+    out = []
+    keys = list(collab.projects(db)) + [COMMON, UNASSIGNED]
+    for k in keys:
+        mine = [d for d in docs if (d.project or UNASSIGNED) == k]
+        if k in (COMMON, UNASSIGNED) and not mine:
+            continue
+        kinds = Counter(d.doc_type for d in mine)
+        out.append({"key": k, "total": len(mine), "kinds": [(DOC_TYPES.get(t, t), kinds[t]) for t, _ in DOC_ORDER if kinds.get(t)],
+                    "last": max((d.uploaded_at for d in mine), default=None)})
+    return out
+
+
+def project_folder(db: Session, key: str) -> dict | None:
+    """한 사업의 폴더: 종류별(기획안·예산서·집행 매뉴얼·홍보자료·회의록·정산·결과보고…) 자료와 이 사업의 업무"""
+    if key not in collab.projects(db) and key not in (COMMON, UNASSIGNED):
+        return None
+    cond = Document.project.is_(None) if key == UNASSIGNED else Document.project == key
+    docs = db.scalars(select(Document).where(cond).order_by(Document.doc_date.desc(), Document.id.desc())).all()
+    groups = [(t, label, [d for d in docs if d.doc_type == t]) for t, label in DOC_ORDER]
+    extra = [d for d in docs if d.doc_type not in DOC_TYPES]
+    if extra:
+        groups[-1] = ("other", "기타", groups[-1][2] + extra)
+    tcond = TaskRow.project.is_(None) if key == UNASSIGNED else TaskRow.project == key
+    tasks = db.scalars(select(TaskRow).where(tcond).order_by(TaskRow.due)).all() if key != COMMON else []
+    return {"key": key, "name": collab.projects(db).get(key, ""), "groups": groups, "count": len(docs), "tasks": tasks,
+            "open": sum(t.status != "done" for t in tasks), "today": today()}
+
+
+def set_doc_type(db: Session, doc: Document, doc_type: str, who: str | None) -> None:
+    """자동 분류가 틀렸을 때 사람이 고친다. 읽는 형식이면 에이전트도 고친 종류로 다시 읽는다 (예: 기타 → 기획안이면 예산 점검 대상)"""
+    if doc_type not in DOC_TYPES:
+        raise ValueError(doc_type)
+    old, doc.doc_type = doc.doc_type, doc_type
+    log(db, who or "", "edit", f"자료 종류 변경: {doc.filename} — {DOC_TYPES.get(old, old)} → {DOC_TYPES[doc_type]}")
+    db.commit()
 
 
 def build_workspace(db: Session) -> Workspace:
     rows = db.scalars(select(TaskRow)).all()
     board = [Task(t.title, t.department, t.due, t.status, t.project, t.source, id=f"T{t.id}") for t in rows]
     ws = Workspace(today(), collab.projects(db), board)   # 사업 = DB 의 사업표 (사용자가 만든 것)
-    docs = db.scalars(select(Document).order_by(Document.id)).all()
+    docs = [d for d in db.scalars(select(Document).order_by(Document.id)) if readable(d)]   # 이미지·PPTX 는 보관만
     assigned = [d for d in docs if d.project]
     for d in assigned:
         ws.add_parsed(d.filename, parse_document(d)[1])
@@ -128,9 +192,11 @@ def create_project(db: Session, key: str, name: str, who: str | None) -> tuple[P
     name = " ".join((name or "").split()) or key
     if not key:
         raise ProjectError("사업 이름을 적어 주세요.")
+    if "/" in key or "\\" in key:
+        raise ProjectError("사업 이름에는 / 를 쓸 수 없습니다.")
     if len(key) > 40 or len(name) > 200:
         raise ProjectError("사업 이름이 너무 깁니다 (짧은 이름 40자, 찾을 이름 200자).")
-    if key == COMMON or db.scalar(select(Project).where(Project.key == key)):
+    if key in (COMMON, UNASSIGNED) or db.scalar(select(Project).where(Project.key == key)):
         raise ProjectError(f"'{key}' 사업이 이미 있습니다.")
     p = Project(key=key, name=name, created_by=who)
     db.add(p)
@@ -138,7 +204,7 @@ def create_project(db: Session, key: str, name: str, who: str | None) -> tuple[P
     for d in db.scalars(select(Document).where((Document.project.is_(None)) | (Document.project == COMMON))):
         if d.doc_type == "rule":
             continue
-        _, cs = parse_document(d)
+        _, cs = parse_document(d)            # 보관 형식이면 빈 목록 → 파일 이름으로만 판단
         text = d.filename.rsplit(".", 1)[0].replace("_", " ") + "\n" + " ".join(c.text for c in cs)
         if assign_text(text, {key: name}).score >= ASSIGN_MIN:
             d.project = key
@@ -237,7 +303,8 @@ def home_data(db: Session) -> dict:
     for key, name in collab.projects(db).items():
         kinds = Counter(d.doc_type for d in docs if d.project == key)
         mine = [t for t in tasks if t.project == key]
-        stage = "정산" if kinds.get("settlement") or kinds.get("report") else "준비" if kinds.get("plan") else "기획" if kinds else "시작 전"
+        stage = ("정산" if kinds.get("settlement") or kinds.get("report") else "집행" if kinds.get("manual")
+                 else "준비" if kinds.get("plan") or kinds.get("budget") or kinds.get("promo") else "기획" if kinds else "시작 전")
         done = sum(t.status == "done" for t in mine)
         projects.append({"key": key, "name": name, "stage": stage, "docs": dict(kinds), "done": done, "total": len(mine),
                          "pct": round(100 * done / len(mine)) if mine else 0})

@@ -18,7 +18,8 @@ from .checks import task_source
 from .tools import RUNNERS, TERMINAL, RunState
 from .workspace import Workspace
 
-_TYPE_KO = {"minutes": "회의록", "plan": "기획안", "settlement": "정산서", "report": "결과보고서", "rule": "세칙", "other": "기타"}
+_TYPE_KO = {"minutes": "회의록", "plan": "기획안", "settlement": "정산서", "report": "결과보고서", "rule": "세칙", "budget": "예산서",
+            "manual": "집행 매뉴얼", "promo": "홍보자료", "other": "기타"}
 
 
 def observe(ws: Workspace, state: RunState) -> str:

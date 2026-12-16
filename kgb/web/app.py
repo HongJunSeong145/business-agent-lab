@@ -42,7 +42,7 @@ from .auth import COOKIE, MAX_AGE, make_cookie, read_cookie, verify_password
 from .db import AgentRun, ChecklistItem, Document, Feedback, Proposal, SessionLocal, TaskRow, User, init_db
 
 HERE = Path(__file__).resolve().parent
-TYPE_KO = {"minutes": "회의록", "plan": "기획안", "settlement": "정산서", "report": "결과보고서", "rule": "세칙", "other": "기타"}
+TYPE_KO = service.DOC_TYPES
 ACTION_KO = {"search_references": "근거 찾기", "extract_tasks": "할 일 추출", "assign_group": "사업 배정",
              "check_consistency": "정합성 점검", "update_task_board": "보드 변경 제안", "recommend": "추천",
              "request_missing_info": "자료 요청", "abstain": "답하지 않음"}
@@ -57,7 +57,8 @@ app = FastAPI(title="KGB_Agent 2.0", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)   # /docs 는 '자료' 화면이다 (FastAPI 기본 API 문서가 가로채지 않게)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
-templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, COMMON=COMMON,
+templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, COMMON=COMMON, UNASSIGNED=service.UNASSIGNED,
+                             ACCEPT=",".join(sorted(service.ALLOWED)),
                              CONTACT_CATEGORIES=contacts_svc.CATEGORIES)
 templates.env.filters["masked"] = contacts_svc.masked
 templates.env.filters["ago"] = collab.ago
@@ -212,13 +213,22 @@ def contact_delete(cid: int, user: str = Depends(current_user), db: Session = De
 
 
 @app.post("/upload")
-async def upload(request: Request, file: UploadFile = File(...), user: str = Depends(current_user), db: Session = Depends(get_db)):
+async def upload(request: Request, file: UploadFile = File(...), project: str = Form(""), user: str = Depends(current_user),
+                 db: Session = Depends(get_db)):
     content = await file.read()
     try:
         doc = service.save_upload(db, file.filename or "upload", content, user)
     except UnsupportedFormat as e:
         return page(request, "error.html", message=str(e))
+    chosen = project if project in collab.projects(db) or project == COMMON else None   # 사업 폴더에서 올리면 그 사업
+    if not service.readable(doc):                    # 이미지·PPTX: 보관만 (에이전트는 읽지 않음)
+        doc.project = chosen or doc.project
+        collab.log(db, who(request, user), "upload", f"자료를 보관함: {doc.filename} ({TYPE_KO.get(doc.doc_type, doc.doc_type)})")
+        db.commit()
+        return RedirectResponse(f"/projects/{_quote(doc.project or service.UNASSIGNED)}?added={doc.id}", status_code=303)
     run = service.run_and_save(db, {"type": "upload", "file": doc.filename}, user)
+    if chosen and doc.project != chosen:
+        doc.project = chosen
     collab.log(db, who(request, user), "upload", f"자료를 올림: {doc.filename} → 에이전트 {_result_ko(run)}", run_id=run.id)
     db.commit()
     return RedirectResponse(f"/runs/{run.id}", status_code=303)
@@ -290,7 +300,8 @@ def feedback(run_id: int = Form(...), item_index: int = Form(...), kind: str = F
 def docs_list(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
     docs = db.scalars(select(Document).order_by(Document.project, Document.doc_date)).all()
     moved = request.query_params.get("moved")
-    return page(request, "docs.html", docs=docs, moved=int(moved) if moved and moved.isdigit() else None)
+    return page(request, "docs.html", docs=docs, moved=int(moved) if moved and moved.isdigit() else None,
+                folders=service.project_folders(db))
 
 
 @app.post("/projects")
@@ -304,26 +315,56 @@ def project_create(request: Request, key: str = Form(""), name: str = Form(""), 
     return RedirectResponse(dest + ("&" if "?" in dest else "?") + f"moved={len(moved)}", status_code=303)
 
 
+@app.get("/projects/{key}", response_class=HTMLResponse)
+def project_view(key: str, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    f = service.project_folder(db, key) or _404()
+    added = request.query_params.get("added")
+    return page(request, "project.html", f=f, added=int(added) if added and added.isdigit() else None)
+
+
+def _back(request: Request, default: str) -> str:
+    ref = request.headers.get("referer") or ""
+    path = ref.split(str(request.base_url).rstrip("/"), 1)[-1] if ref.startswith(str(request.base_url)) else ""
+    return _local(path, default)
+
+
 @app.post("/docs/{did}/project")
-def doc_project(did: int, project: str = Form(...), user: str = Depends(current_user), db: Session = Depends(get_db)):
+def doc_project(did: int, request: Request, project: str = Form(...), user: str = Depends(current_user), db: Session = Depends(get_db)):
     d = db.get(Document, did) or _404()
     if project not in collab.projects(db) and project != COMMON:
         raise HTTPException(400)
     d.project = project
     db.commit()
-    return RedirectResponse("/docs", status_code=303)
+    return RedirectResponse(_back(request, "/docs"), status_code=303)
+
+
+@app.post("/docs/{did}/type")
+def doc_type(did: int, request: Request, doc_type: str = Form(...), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d = db.get(Document, did) or _404()
+    try:
+        service.set_doc_type(db, d, doc_type, who(request, user))
+    except ValueError:
+        raise HTTPException(400) from None
+    return RedirectResponse(_back(request, "/docs"), status_code=303)
 
 
 @app.get("/docs/{did}", response_class=HTMLResponse)
 def doc_view(did: int, request: Request, chunk: str = "", q: str = "", user: str = Depends(current_user), db: Session = Depends(get_db)):
     d = db.get(Document, did) or _404()
     parsed, marked, c = service.chunk_blocks(db, d, chunk or None)
-    return page(request, "doc.html", doc=d, parsed=parsed, marked=set(marked), chunk=c, quote=q)
+    return page(request, "doc.html", doc=d, parsed=parsed, marked=set(marked), chunk=c, quote=q,
+                image=Path(d.filename).suffix.lower() in IMAGE_TYPES, readable=service.readable(d))
+
+
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 
 
 @app.get("/docs/{did}/raw")
-def doc_raw(did: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
+def doc_raw(did: int, inline: int = 0, user: str = Depends(current_user), db: Session = Depends(get_db)):
     d = db.get(Document, did) or _404()
+    kind = IMAGE_TYPES.get(Path(d.filename).suffix.lower())
+    if inline and kind:                  # 이미지 미리보기 (SVG·HTML 은 받지 않으므로 화면에 바로 띄워도 스크립트가 돌지 않음)
+        return Response(d.content, media_type=kind, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"})
     return Response(d.content, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{_quote(d.filename)}"},
                     media_type="application/octet-stream")
 

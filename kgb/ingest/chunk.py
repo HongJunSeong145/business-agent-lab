@@ -39,7 +39,7 @@ _SPLIT_OVER = 700  # 한 절이 이보다 길면 블록 경계에서 나눈다 (
 class Chunk:
     chunk_id: str
     filename: str
-    doc_type: str          # minutes | plan | settlement | report | rule | other
+    doc_type: str          # minutes | plan | settlement | report | rule | budget | manual | promo | other
     section: str           # 제목 경로, 예: "Ⅲ. 논의 및 심의 안건 > 1. 축제 … 에 관한 건"
     part: str              # 회의정보 | 보고 | 논의 | 결정 | 업무지시 | 기타 | 개요 | 예산 | 집행내역 | 정산합계 …
     text: str              # 검색 대상 본문 (표의 행은 '[업무 지시] 부서: …' 처럼 다시 쓴 글일 수 있다)
@@ -73,8 +73,10 @@ class Chunk:
 
 # ── 문서 수준 메타데이터 ──────────────────────────────────────────────────────
 def detect_doc_type(filename: str, blocks: list[Block]) -> str:
-    keys = [("회의록", "minutes"), ("기획안", "plan"), ("정산", "settlement"), ("결과보고", "report"),
-            ("세칙", "rule"), ("회칙", "rule"), ("규정", "rule")]
+    keys = [("회의록", "minutes"), ("기획안", "plan"), ("기획서", "plan"), ("정산", "settlement"), ("결산", "settlement"),
+            ("결과보고", "report"), ("세칙", "rule"), ("회칙", "rule"), ("규정", "rule"),
+            ("예산", "budget"), ("매뉴얼", "manual"), ("메뉴얼", "manual"), ("운영 계획", "manual"), ("운영계획", "manual"),
+            ("홍보", "promo"), ("포스터", "promo"), ("카드뉴스", "promo"), ("보도자료", "promo"), ("안내문", "promo")]
     head = " ".join(b.text for b in blocks[:3])
     for source in (filename, head):
         for word, t in keys:
@@ -133,7 +135,7 @@ def find_due_dates(text: str, year: int | None, until_only: bool = False, after:
     return out
 
 
-_STAGE_BY_TYPE = {"plan": "기획", "minutes": "준비", "settlement": "정산", "report": "정산"}
+_STAGE_BY_TYPE = {"plan": "기획", "budget": "기획", "minutes": "준비", "promo": "준비", "manual": "집행", "settlement": "정산", "report": "정산"}
 
 
 # ── 공통 도우미 ────────────────────────────────────────────────────────────

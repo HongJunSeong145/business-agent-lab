@@ -53,8 +53,8 @@
 <section class="actions">
   <form class="card action" method="post" action="/upload" enctype="multipart/form-data" data-busy="자료를 읽고 분석하는 중…">
     <h2 class="h3">자료 올리기</h2>
-    <p class="muted small">회의록·기획안·정산서(PDF, DOCX, XLSX, HWPX). 에이전트가 사업을 정하고, 할 일·문제점을 찾아 제안합니다.</p>
-    <input type="file" name="file" required accept=".pdf,.docx,.xlsx,.hwpx,.txt,.md" data-testid="upload-input">
+    <p class="muted small">회의록·기획안·예산서·집행 매뉴얼·정산서(PDF, DOCX, XLSX, HWPX). 에이전트가 사업을 정하고 할 일·문제점을 찾아 제안합니다. 포스터·카드뉴스(PNG·JPG)는 사업 폴더에 보관됩니다.</p>
+    <input type="file" name="file" required accept="{{ ACCEPT }}" data-testid="upload-input">
     <button class="btn primary" data-testid="upload-submit">올리고 분석</button>
   </form>
   <form class="card action" method="post" action="/ask" data-busy="근거를 찾는 중…">
@@ -96,12 +96,12 @@
   <h2 class="h2">사업 진행</h2>
   <div class="grid">
     {% for p in d.projects %}
-    <div class="card project">
+    <a class="card project folder-card" href="/projects/{{ p.key | urlencode }}" data-testid="home-project">
       <div class="row between"><strong>{{ p.key }}</strong><span class="pill">{{ p.stage }}</span></div>
       <div class="muted small">{% for t, n in p.docs.items() %}{{ TYPE_KO[t] }} {{ n }}{% if not loop.last %} · {% endif %}{% else %}자료 없음{% endfor %}</div>
       <div class="bar" title="완료 {{ p.done }}/{{ p.total }}"><span style="width: {{ p.pct }}%"></span></div>
       <div class="muted small">업무 {{ p.done }}/{{ p.total }} 완료</div>
-    </div>
+    </a>
     {% endfor %}
   </div>
   {% if d.unassigned %}<p class="warn small">사업이 정해지지 않은 자료 {{ d.unassigned }}개 — <a href="/docs">자료</a>에서 확인</p>{% endif %}
