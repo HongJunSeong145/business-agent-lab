@@ -53,4 +53,4 @@
 | 사용자 피드백 반영 (👍·👎·이미 했음·관련 없음) | 구현 (12-15) | 이전에는 저장만 하고 에이전트가 읽지 않았음. 이제 관찰에 들어가고, '이미 했음'·같은 맥락의 '관련 없음'은 다시 권하지 않음 (`kgb/agent/feedback.py`) |
 | P9 Figma 설계 검토 | 미구현 | 이 환경에 Figma 연결이 없고 figma.com 접속이 막혀 있음. 피그마 화면을 PNG 로 내보내 주면 `docs/design/` 에 구현 스크린숏과 나란히 비교표를 만든다 |
 | Claude 정책 측정 (`--live`) | 미측정 | API 키 필요. 규칙 정책 수치만 있음 |
-| 2.0 배포 URL | 미배포 | Render 의 현재 서비스는 P1(main). 2.0 배포는 사용자 결정 후 (`docs/notes/run.md`) |
+| 2.0 배포 URL | 배포됨 (12-16) | https://kgb-agent-2.onrender.com — Render 별도 서비스 kgb-agent-2 + 별도 무료 DB kgb2-db, 작업 브랜치에서 자동 배포. P1(kgb-agent)은 그대로 |

@@ -70,3 +70,10 @@ python -m playwright install chromium
 python -m pytest tests/e2e -q
 ```
 스크린숏은 `tests/screenshots/` (커밋하지 않음). 결과 문서에 쓰는 것만 `tests/screenshots/keep/` 에 복사
+
+## 배포 (12-16, Render)
+- 주소: https://kgb-agent-2.onrender.com (계정 `council`, 비밀번호는 Render 서비스의 `KGB_ADMIN_PASSWORD`)
+- 서비스 `kgb-agent-2`(무료, 싱가포르) + DB `kgb2-db`(무료 PostgreSQL, **2027-01-15 만료**). P1 서비스 `kgb-agent`·데이터와 분리
+- 브랜치 `claude/vigilant-pasteur-ocj7kb` 에 푸시하면 자동 배포(2–3분). 시작할 때 계정 보장 + 데모 자료 적재(멱등)
+- 무료 인스턴스: 15분 안 쓰면 잠들고 첫 접속에 수십 초. 메모리 512MB — 측정 최고 432MB (decisions 12-16)
+- 저장소의 `render.yaml` 은 Blueprint 용 기록이며, 실제 서비스는 API 로 만들었다(설정은 같고 DB 만 별도)
