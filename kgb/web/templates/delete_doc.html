@@ -7,7 +7,7 @@
 
 <div class="card danger-card" data-testid="delete-plan">
   <ul class="plan-list">
-    <li><strong>자료</strong> {{ doc.filename }} <span class="muted small">({{ TYPE_KO.get(doc.doc_type, doc.doc_type) }})</span></li>
+    <li><strong>자료</strong> {{ doc.filename }} <span class="muted small">({{ TYPE_KO.get(doc.doc_type, doc.doc_type) }})</span>{% if plan.versions %} · <span data-testid="plan-versions">이전 버전 {{ plan.versions | length }}개</span>{% endif %}</li>
     <li data-testid="plan-tasks"><strong>이 자료에서 나온 업무 {{ plan.tasks | length }}건</strong>{% if plan.tasks %} — 체크리스트·메모·기록까지
       <ul class="sub">{% for t in plan.tasks %}<li>{{ t.title }} <span class="muted small">{{ t.department }}{% if t.due %} · {{ t.due }}{% endif %} · {{ STATUS_KO.get(t.status, t.status) }}</span></li>{% endfor %}</ul>{% endif %}</li>
     <li data-testid="plan-runs"><strong>이 자료를 올릴 때의 에이전트 분석 {{ plan.runs | length }}건</strong>{% if plan.pending %} · 그 분석의 승인 대기 제안 {{ plan.pending }}건{% endif %}</li>
@@ -41,6 +41,8 @@
       <span><strong>개인정보가 들어 있어 즉시 영구 삭제</strong><br><span class="muted small">학우 이름·연락처·학번·계좌 등이 들어 있을 때. 사본을 남기지 않으며 복구할 수 없습니다. 작업 기록에도 파일 이름을 남기지 않습니다.</span></span></label>
     <label class="name-field">확인을 위해 파일 이름을 그대로 입력하세요{% if plan.large %} <span class="muted small">(함께 지워지는 것이 많아 휴지통으로 옮길 때도 필요)</span>{% endif %}
       <input name="confirm_name" autocomplete="off" spellcheck="false" placeholder="{{ doc.filename }}" data-testid="confirm-name"></label>
+    <label class="pw-field">{{ purge_label() }}
+      <input type="password" name="password" autocomplete="current-password" data-testid="purge-password"></label>
     <div class="row">
       <button class="btn danger" data-testid="confirm-delete">지우기</button>
       <a class="btn" href="/docs/{{ doc.id }}">취소</a>

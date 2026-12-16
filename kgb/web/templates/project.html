@@ -12,6 +12,7 @@
       <select name="project" onchange="this.form.submit()" aria-label="사업" class="mini">
         {% if not d.project %}<option value="" selected>{{ UNASSIGNED }}</option>{% endif %}
         {% for k in PROJECTS %}<option value="{{ k }}" {{ 'selected' if d.project == k }}>{{ k }}</option>{% endfor %}
+        {% if d.project in ARCHIVED %}<option value="{{ d.project }}" selected>{{ d.project }} (보관)</option>{% endif %}
         <option value="{{ COMMON }}" {{ 'selected' if d.project == COMMON }}>{{ COMMON }}</option>
       </select>
     </form>
@@ -26,12 +27,19 @@
 {% if f.key == COMMON %}<p class="muted small">세칙·회칙처럼 모든 사업에 적용되는 자료입니다.</p>
 {% elif f.key == UNASSIGNED %}<p class="muted small">어느 사업인지 아직 정하지 않은 자료입니다. 오른쪽에서 사업을 고르면 그 사업 폴더로 옮겨집니다.</p>{% endif %}
 
+{% if f.archived %}
+<div class="card notice archived-banner" data-testid="archived-banner">
+  <span><strong>보관한 사업</strong> <span class="muted small">{{ f.archived.archived_at.strftime('%Y-%m-%d') }}{% if f.archived.archived_by %} · {{ f.archived.archived_by }}{% endif %} — 홈·선택 칸·폴더 목록에서 내려 두었습니다. 자료·업무·기록은 그대로입니다.</span></span>
+  <form method="post" action="/projects/{{ f.key | urlencode }}/archive" class="inline"><input type="hidden" name="on" value="0"><button class="btn small" data-testid="unarchive">보관 풀기</button></form>
+</div>
+{% else %}
 <form method="post" action="/upload" enctype="multipart/form-data" class="card upload-inline" data-busy="올리는 중…" data-testid="folder-upload">
   <input type="file" name="file" required accept="{{ ACCEPT }}" aria-label="올릴 파일">
   {% if f.key != UNASSIGNED %}<input type="hidden" name="project" value="{{ f.key }}">{% endif %}
   <button class="btn primary">이 폴더에 올리기</button>
   <span class="muted small">기획안·예산서·집행 매뉴얼·정산서는 에이전트가 읽고 점검합니다. 포스터·카드뉴스(PNG·JPG)·발표 자료(PPTX)는 보관만 합니다.</span>
 </form>
+{% endif %}
 {% if added %}<p class="small" data-testid="folder-added">보관했습니다. 종류나 사업이 틀렸으면 아래에서 바꾸세요.</p>{% endif %}
 
 <div class="folder" data-testid="folder">
@@ -55,5 +63,13 @@
       <span class="muted small">{{ t.department }} · {{ STATUS_KO[t.status] }}</span></li>{% endfor %}
   </ul>
 </section>
+{% endif %}
+{% if f.key in PROJECTS %}
+<details class="card archive-box" data-testid="archive-box">
+  <summary class="muted small">끝난 사업이면 보관하기</summary>
+  <p class="small">보관하면 홈의 사업 진행·선택 칸·폴더 목록에서 내려갑니다. 지우는 것이 아니라서 자료·업무·기록은 그대로이고, 언제든 풀 수 있습니다.
+    {% if f.open %}<br><strong class="warn">남은 업무 {{ f.open }}건</strong>은 보드에 그대로 남습니다 — 끝났으면 먼저 ‘완료’로 바꾸세요.{% endif %}</p>
+  <form method="post" action="/projects/{{ f.key | urlencode }}/archive"><input type="hidden" name="on" value="1"><button class="btn small" data-testid="archive">사업 보관</button></form>
+</details>
 {% endif %}
 {% endblock %}

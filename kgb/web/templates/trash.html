@@ -21,7 +21,10 @@
         · <span class="{{ 'warn' if left < 3 }}">{{ left if left > 0 else 1 }}일 뒤 영구 삭제</span></div>
     </div>
     <form method="post" action="/trash/{{ tr.id }}/restore" class="inline"><button class="btn small primary" data-testid="restore">복구</button></form>
-    <form method="post" action="/trash/{{ tr.id }}/purge" class="inline" onsubmit="return confirm('‘{{ tr.label }}’을(를) 지금 영구 삭제할까요? 복구할 수 없습니다.')"><button class="link small warn" data-testid="purge-now">지금 영구 삭제</button></form>
+    <details class="purge-now"><summary class="link small warn" data-testid="purge-now">지금 영구 삭제</summary>
+      <form method="post" action="/trash/{{ tr.id }}/purge" onsubmit="return confirm('‘{{ tr.label }}’을(를) 지금 영구 삭제할까요? 복구할 수 없습니다.')">
+        <input type="password" name="password" required placeholder="{{ purge_label() }}" aria-label="{{ purge_label() }}" data-testid="trash-purge-password">
+        <button class="btn small danger" data-testid="trash-purge-confirm">영구 삭제</button></form></details>
   </li>
   {% endfor %}
 </ul>

@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -27,12 +28,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .collab import log, record_change
-from .db import Activity, AgentRun, AgentStep, ChecklistItem, Document, Feedback, Proposal, TaskChange, TaskRow, Trash
+from .db import (Activity, AgentRun, AgentStep, ChecklistItem, DocVersion, Document, Feedback, Proposal, TaskChange,
+                 TaskRow, Trash)
 
 TRASH_DAYS = int(os.environ.get("KGB_TRASH_DAYS", "30"))
 # 이만큼 지워지면 휴지통으로 옮길 때도 이름을 직접 입력한다. 기계가 만든 대기 제안은 세지 않고 사람이 만들거나 승인한 것을 센다
 LARGE_TASKS, LARGE_RUNS, LARGE_ITEMS = 3, 3, 5
-MODELS = [Document, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistItem, Activity, TaskChange]   # 복구할 때 넣는 순서
+MODELS = [Document, DocVersion, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistItem, Activity, TaskChange]   # 복구할 때 넣는 순서
 BY_TABLE = {m.__tablename__: m for m in MODELS}
 
 
@@ -57,6 +59,7 @@ class Plan:
     masked_props: list[Proposal] = field(default_factory=list)  # 이미 결정된 제안 — 근거만 가림
     masked_checks: list[ChecklistItem] = field(default_factory=list)
     masked_activity: list[Activity] = field(default_factory=list)
+    versions: list[DocVersion] = field(default_factory=list)    # 자료의 이전 버전 (함께)
     history: list[TaskChange] = field(default_factory=list)     # 지우는 업무의 변경 이력 (함께 휴지통으로)
     unknown_due: list[tuple[TaskRow, str | None]] = field(default_factory=list)   # 원래 기한을 몰라 되돌릴 수 없는 업무
     kept_due: list[tuple[TaskRow, str | None, str | None]] = field(default_factory=list)  # 그 뒤 사람이 바꿔 그대로 두는 업무
@@ -164,6 +167,7 @@ def doc_plan(db: Session, doc: Document) -> Plan:
             (plan.masked_activity if a.run_id in masked_ids else plan.activity).append(a)
     if task_ids:
         plan.history = list(db.scalars(select(TaskChange).where(TaskChange.task_id.in_(task_ids))))
+    plan.versions = list(db.scalars(select(DocVersion).where(DocVersion.doc_id == doc.id)))
     return plan
 
 
@@ -250,15 +254,24 @@ def task_plan(db: Session, t: TaskRow) -> Plan:
 
 # ── 사본 (휴지통) ─────────────────────────────────────────────────────────────
 def _enc(v):
-    return {"$dt": v.isoformat()} if isinstance(v, datetime) else v
+    if isinstance(v, datetime):
+        return {"$dt": v.isoformat()}
+    if isinstance(v, (bytes, bytearray)):
+        return {"$b64": base64.b64encode(v).decode()}   # 이전 버전 원본
+    return v
 
 
 def _dec(v):
-    return datetime.fromisoformat(v["$dt"]) if isinstance(v, dict) and set(v) == {"$dt"} else v
+    if isinstance(v, dict) and set(v) == {"$dt"}:
+        return datetime.fromisoformat(v["$dt"])
+    if isinstance(v, dict) and set(v) == {"$b64"}:
+        return base64.b64decode(v["$b64"])
+    return v
 
 
 def _snap(obj) -> dict:
-    cols = {c.key: _enc(getattr(obj, c.key)) for c in obj.__table__.columns if c.key != "content"}
+    """행의 사본. 자료 원본(Document.content)은 크므로 Trash.content 칸에 따로 둔다"""
+    cols = {c.key: _enc(getattr(obj, c.key)) for c in obj.__table__.columns if not (obj.__tablename__ == Document.__tablename__ and c.key == "content")}
     return {"t": obj.__tablename__, "v": cols}
 
 
@@ -281,9 +294,9 @@ def _remove(db: Session, plan: Plan, extra: list | None = None) -> list[dict]:
     runs = plan.runs
     feedback = list(db.scalars(select(Feedback).where(Feedback.run_id.in_([r.id for r in runs])))) if runs else []
     steps = [s for r in runs for s in r.steps]
-    rows = [*(extra or []), *plan.tasks, *runs, *steps, *plan.proposals, *feedback, *plan.checks, *plan.activity, *plan.history]
+    rows = [*(extra or []), *plan.versions, *plan.tasks, *runs, *steps, *plan.proposals, *feedback, *plan.checks, *plan.activity, *plan.history]
     snaps = [_snap(x) for x in rows]
-    for group in (plan.proposals + feedback + plan.checks + plan.activity + plan.history, runs, plan.tasks, extra or []):   # 단계는 실행과 함께(cascade)
+    for group in (plan.proposals + feedback + plan.checks + plan.activity + plan.history + plan.versions, runs, plan.tasks, extra or []):   # 단계는 실행과 함께(cascade)
         for x in group:
             db.delete(x)
         db.flush()

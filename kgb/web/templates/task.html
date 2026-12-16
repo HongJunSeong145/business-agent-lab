@@ -25,7 +25,7 @@
   <form method="post" action="/tasks/{{ t.id }}/edit" class="tform" data-testid="task-edit">
     <label class="wide">업무<input name="title" required maxlength="120" value="{{ t.title }}"></label>
     <label>국서<select name="department">{% for n in TEAMS %}<option {{ 'selected' if n == t.department }}>{{ n }}</option>{% endfor %}</select></label>
-    <label>사업<select name="project"><option value="">공통·사업 미정</option>{% for k in PROJECTS %}<option {{ 'selected' if k == t.project }}>{{ k }}</option>{% endfor %}</select></label>
+    <label>사업<select name="project"><option value="">공통·사업 미정</option>{% for k in PROJECTS %}<option {{ 'selected' if k == t.project }}>{{ k }}</option>{% endfor %}{% if t.project in ARCHIVED %}<option value="{{ t.project }}" selected>{{ t.project }} (보관)</option>{% endif %}</select></label>
     <label>기한<input type="date" name="due" value="{{ t.due or '' }}"></label>
     <label>담당<input name="assignee" maxlength="40" value="{{ t.assignee or '' }}"></label>
     <button class="btn primary">저장</button>

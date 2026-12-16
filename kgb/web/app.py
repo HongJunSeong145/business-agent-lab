@@ -41,7 +41,7 @@ from . import purge
 from . import contacts as contacts_svc
 from . import service
 from .auth import COOKIE, MAX_AGE, make_cookie, read_cookie, verify_password
-from .db import AgentRun, ChecklistItem, Document, Feedback, Proposal, SessionLocal, TaskChange, TaskRow, Trash, User, init_db
+from .db import AgentRun, ChecklistItem, DocVersion, Document, Feedback, Proposal, SessionLocal, TaskChange, TaskRow, Trash, User, init_db
 
 HERE = Path(__file__).resolve().parent
 TYPE_KO = service.DOC_TYPES
@@ -111,9 +111,28 @@ def current_user(request: Request) -> str:
     return u
 
 
+def purge_allowed(db: Session, user: str, password: str) -> bool:
+    """영구 삭제 권한: KGB_PURGE_PASSWORD 가 있으면 그 비밀번호(임원만 아는), 없으면 로그인 비밀번호를 다시 입력.
+    학생회가 계정 하나를 함께 쓰므로, 영구 삭제만 따로 막으려면 별도 비밀번호가 필요하다"""
+    import hmac
+    special = os.environ.get("KGB_PURGE_PASSWORD")
+    if special:
+        return hmac.compare_digest(password.encode(), special.encode())
+    u = db.scalar(select(User).where(User.username == user))
+    return bool(u and password and verify_password(password, u.password_hash))
+
+
+def purge_label() -> str:
+    return "영구 삭제 비밀번호 (임원에게 받은 것)" if os.environ.get("KGB_PURGE_PASSWORD") else "로그인 비밀번호를 다시 입력"
+
+
+templates.env.globals["purge_label"] = purge_label
+
+
 def page(request: Request, name: str, status_code: int = 200, **ctx):
     with SessionLocal() as s:            # 사업 목록은 DB 가 기준 (선택 칸·홈의 사업 진행에 쓰임)
-        ctx.setdefault("PROJECTS", collab.projects(s))
+        ctx.setdefault("PROJECTS", collab.active_projects(s))       # 선택 칸에는 보관하지 않은 사업만
+        ctx.setdefault("ARCHIVED", set(collab.archived_projects(s)))
     return templates.TemplateResponse(request, name, {"user": read_cookie(request.cookies.get(COOKIE)),
                                                       "me": collab.read_me(request.cookies.get(collab.ME_COOKIE)), **ctx},
                                       status_code=status_code)
@@ -225,18 +244,80 @@ async def upload(request: Request, file: UploadFile = File(...), project: str = 
         doc = service.save_upload(db, file.filename or "upload", content, user)
     except UnsupportedFormat as e:
         return page(request, "error.html", message=str(e))
-    chosen = project if project in collab.projects(db) or project == COMMON else None   # 사업 폴더에서 올리면 그 사업
+    chosen = project if project in collab.active_projects(db) or project == COMMON else None   # 사업 폴더에서 올리면 그 사업
     if not service.readable(doc):                    # 이미지·PPTX: 보관만 (에이전트는 읽지 않음)
         doc.project = chosen or doc.project
         collab.log(db, who(request, user), "upload", f"자료를 보관함: {doc.filename} ({TYPE_KO.get(doc.doc_type, doc.doc_type)})")
         db.commit()
         return RedirectResponse(f"/projects/{_quote(doc.project or service.UNASSIGNED)}?added={doc.id}", status_code=303)
+    return _analyse(request, db, doc, user, chosen)
+
+
+def _analyse(request: Request, db: Session, doc: Document, user: str, chosen: str | None = None):
+    """읽는 형식: 에이전트가 읽고 업무를 제안 (새 버전이면 새 내용으로 다시 — 이미 보드에 있는 업무는 다시 제안하지 않음)"""
     run = service.run_and_save(db, {"type": "upload", "file": doc.filename}, user)
     if chosen and doc.project != chosen:
         doc.project = chosen
-    collab.log(db, who(request, user), "upload", f"자료를 올림: {doc.filename} → 에이전트 {_result_ko(run)}", run_id=run.id)
+    what, more = "자료를 올림", ""
+    if getattr(doc, "new_version", None):
+        what = f"새 버전(v{doc.new_version})을 올림"
+        n = service.mark_outdated(db, doc, run, doc.new_version)
+        more = f" · 이전 버전의 대기 제안 {n}건 재검토 필요" if n else ""
+    collab.log(db, who(request, user), "upload", f"{what}: {doc.filename} → 에이전트 {_result_ko(run)}{more}", run_id=run.id)
     db.commit()
     return RedirectResponse(f"/runs/{run.id}", status_code=303)
+
+
+@app.post("/docs/{did}/version")
+async def doc_new_version(did: int, request: Request, file: UploadFile = File(...), user: str = Depends(current_user),
+                          db: Session = Depends(get_db)):
+    d = db.get(Document, did) or _404()
+    content = await file.read()
+    try:
+        d = service.save_upload(db, file.filename or d.filename, content, user, target=d)
+    except UnsupportedFormat as e:
+        return page(request, "error.html", message=str(e))
+    if d.new_version is None:
+        return RedirectResponse(f"/docs/{did}?same=1", status_code=303)
+    if not service.readable(d):
+        collab.log(db, who(request, user), "upload", f"새 버전(v{d.new_version})을 보관함: {d.filename}")
+        db.commit()
+        return RedirectResponse(f"/docs/{did}#versions", status_code=303)
+    return _analyse(request, db, d, user)
+
+
+def _version(db: Session, did: int, vid: int):
+    d = db.get(Document, did) or _404()
+    v = db.get(DocVersion, vid)
+    if v is None or v.doc_id != d.id:
+        _404()
+    return d, v
+
+
+@app.get("/docs/{did}/versions/{vid}/raw")
+def doc_version_raw(did: int, vid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d, v = _version(db, did, vid)
+    stem, dot, ext = d.filename.rpartition(".")
+    name = f"{stem}_v{v.version}.{ext}" if dot else f"{d.filename}_v{v.version}"
+    return Response(v.content, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{_quote(name)}"},
+                    media_type="application/octet-stream")
+
+
+@app.post("/docs/{did}/versions/{vid}/restore")
+def doc_version_restore(did: int, vid: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d, v = _version(db, did, vid)
+    service.restore_version(db, d, v, who(request, user))
+    return RedirectResponse(f"/docs/{did}#versions", status_code=303)
+
+
+@app.post("/docs/{did}/versions/{vid}/delete")
+def doc_version_delete(did: int, vid: int, request: Request, password: str = Form(""), user: str = Depends(current_user),
+                       db: Session = Depends(get_db)):
+    d, v = _version(db, did, vid)
+    if not purge_allowed(db, user, password):
+        return RedirectResponse(f"/docs/{did}?verr=1#versions", status_code=303)
+    service.delete_version(db, d, v, who(request, user))
+    return RedirectResponse(f"/docs/{did}#versions", status_code=303)
 
 
 @app.post("/ask")
@@ -306,6 +387,7 @@ def docs_list(request: Request, user: str = Depends(current_user), db: Session =
     docs = db.scalars(select(Document).order_by(Document.project, Document.doc_date)).all()
     moved = request.query_params.get("moved")
     return page(request, "docs.html", docs=docs, moved=int(moved) if moved and moved.isdigit() else None,
+                archived_now=request.query_params.get("archived"),
                 folders=service.project_folders(db), trash_n=len(purge.trash_items(db)))
 
 
@@ -318,6 +400,15 @@ def project_create(request: Request, key: str = Form(""), name: str = Form(""), 
         raise collab.FormError(str(e)) from None
     dest = _local(next, "/docs")
     return RedirectResponse(dest + ("&" if "?" in dest else "?") + f"moved={len(moved)}", status_code=303)
+
+
+@app.post("/projects/{key}/archive")
+def project_archive(key: str, request: Request, on: int = Form(1), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    try:
+        service.archive_project(db, key, who(request, user), bool(on))
+    except service.ProjectError:
+        _404()
+    return RedirectResponse(f"/projects/{_quote(key)}" if not on else f"/docs?archived={_quote(key)}", status_code=303)
 
 
 @app.get("/projects/{key}", response_class=HTMLResponse)
@@ -358,7 +449,9 @@ def doc_view(did: int, request: Request, chunk: str = "", q: str = "", user: str
     d = db.get(Document, did) or _404()
     parsed, marked, c = service.chunk_blocks(db, d, chunk or None)
     return page(request, "doc.html", doc=d, parsed=parsed, marked=set(marked), chunk=c, quote=q,
-                image=Path(d.filename).suffix.lower() in IMAGE_TYPES, readable=service.readable(d))
+                image=Path(d.filename).suffix.lower() in IMAGE_TYPES, readable=service.readable(d),
+                versions=service.versions(db, d), current=service.current_version(db, d), same=request.query_params.get("same"),
+                verr=request.query_params.get("verr"))
 
 
 @app.get("/docs/{did}/delete", response_class=HTMLResponse)
@@ -369,12 +462,14 @@ def doc_delete_confirm(did: int, request: Request, user: str = Depends(current_u
 
 
 @app.post("/docs/{did}/delete")
-def doc_delete(did: int, request: Request, mode: str = Form(""), confirm_name: str = Form(""),
+def doc_delete(did: int, request: Request, mode: str = Form(""), confirm_name: str = Form(""), password: str = Form(""),
                user: str = Depends(current_user), db: Session = Depends(get_db)):
     d = db.get(Document, did) or _404()
     plan = purge.doc_plan(db, d)
     try:
         purge.check_confirm(plan, mode, d.filename, confirm_name)
+        if mode == "purge" and not purge_allowed(db, user, password):
+            raise purge.DeleteError("영구 삭제 비밀번호가 맞지 않습니다.")
     except purge.DeleteError as e:
         return page(request, "delete_doc.html", status_code=400, doc=d, plan=plan, days=purge.TRASH_DAYS,
                     error=str(e), mode=mode)
@@ -406,8 +501,12 @@ def trash_restore(tid: int, request: Request, user: str = Depends(current_user),
 
 
 @app.post("/trash/{tid}/purge")
-def trash_purge(tid: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+def trash_purge(tid: int, request: Request, password: str = Form(""), user: str = Depends(current_user),
+                db: Session = Depends(get_db)):
     tr = db.get(Trash, tid)
+    if tr is not None and not purge_allowed(db, user, password):
+        return page(request, "trash.html", status_code=403, items=purge.trash_items(db), days=purge.TRASH_DAYS,
+                    now=datetime.now(), error="영구 삭제 비밀번호가 맞지 않습니다.")
     if tr is not None:
         purge.purge_now(db, tr, who(request, user))
     return RedirectResponse("/trash?purged=1", status_code=303)

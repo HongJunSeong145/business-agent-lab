@@ -719,7 +719,7 @@ def test_personal_data_delete_is_immediate_needs_the_name_and_keeps_no_copy(clie
     assert r.status_code == 400 and 'data-testid="delete-error"' in r.text
     r = client.post(f"/docs/{did}/delete", data={"mode": "purge", "confirm_name": "다른이름.docx"})
     assert r.status_code == 400 and _doc_id(MINUTES) == did
-    r = client.post(f"/docs/{did}/delete", data={"mode": "purge", "confirm_name": MINUTES}, follow_redirects=False)
+    r = client.post(f"/docs/{did}/delete", data={"mode": "purge", "confirm_name": MINUTES, "password": "pw-for-tests"}, follow_redirects=False)
     assert r.status_code == 303 and "purged=1" in r.headers["location"]
     with _db() as db:
         assert db.get(Document, did) is None and db.scalar(select(Trash)) is None
@@ -934,7 +934,7 @@ def test_personal_data_delete_masks_other_records_permanently(client):
     login(client)
     client.post("/ask", data={"text": "영수증 증빙은 어떻게 처리해야 해?", "project": ""})
     qid = max(_runs_json())
-    client.post(f"/docs/{_doc_id(RULE)}/delete", data={"mode": "purge", "confirm_name": RULE})
+    client.post(f"/docs/{_doc_id(RULE)}/delete", data={"mode": "purge", "confirm_name": RULE, "password": "pw-for-tests"})
     text = _runs_json()[qid]
     assert RULE not in text and RULE_QUOTE not in text
     with _db() as db:
@@ -1063,3 +1063,197 @@ def test_task_history_goes_to_the_trash_with_the_task(client):
     client.post(f"/trash/{re.search(r'trashed=(\d+)', r.headers['location']).group(1)}/restore")
     assert _changes(tid)[0][:3] == ("due", _changes(tid)[0][1], "2026-11-25")
     assert 'data-testid="history-item"' in client.get(f"/tasks/{tid}").text
+
+
+
+# ── 삭제 개선 4: 영구 삭제 권한 ───────────────────────────────────────────────
+def test_permanent_delete_asks_for_the_password_again(client, monkeypatch):
+    from sqlalchemy import select
+    from kgb.web.db import Trash
+    login(client)
+    did = _doc_id(RULE)
+    r = client.post(f"/docs/{did}/delete", data={"mode": "purge", "confirm_name": RULE})
+    assert r.status_code == 400 and "비밀번호가 맞지 않습니다" in r.text and _doc_id(RULE) == did
+    r = client.post(f"/docs/{did}/delete", data={"mode": "purge", "confirm_name": RULE, "password": "틀림"})
+    assert r.status_code == 400 and _doc_id(RULE) == did
+    client.post(f"/docs/{did}/delete", data={"mode": "trash"})            # 휴지통은 비밀번호 없이
+    with _db() as db:
+        tid = db.scalar(select(Trash.id))
+    assert client.post(f"/trash/{tid}/purge", data={"password": "틀림"}).status_code == 403
+    monkeypatch.setenv("KGB_PURGE_PASSWORD", "임원만-아는-비밀번호")                # 임원용 비밀번호를 정하면
+    assert client.post(f"/trash/{tid}/purge", data={"password": "pw-for-tests"}).status_code == 403   # 로그인 비밀번호로는 안 됨
+    with _db() as db:
+        assert db.get(Trash, tid) is not None
+    r = client.post(f"/trash/{tid}/purge", data={"password": "임원만-아는-비밀번호"}, follow_redirects=False)
+    assert r.status_code == 303
+    with _db() as db:
+        assert db.get(Trash, tid) is None
+
+
+# ── 삭제 개선 4: 자료 새 버전 ────────────────────────────────────────────────
+TXT = "제15차_정기회의록_20261124.txt"
+NEW_LINE = "\n-> 홍보국은 12월 4일(금)까지 사전 설명회 홍보물 제작\n"
+
+
+def _versions(did):
+    from sqlalchemy import select
+    from kgb.web.db import DocVersion
+    with _db() as db:
+        return {v.version: v.content for v in db.scalars(select(DocVersion).where(DocVersion.doc_id == did))}
+
+
+def _txt(client):
+    upload(client, TXT)
+    return _doc_id(TXT), (ROOT_FILES / TXT).read_bytes()
+
+
+def _content(did):
+    from kgb.web.db import Document
+    with _db() as db:
+        return db.get(Document, did).content
+
+
+def test_new_version_keeps_the_old_one_and_the_agent_reads_the_new_content(client):
+    from sqlalchemy import select
+    from kgb.web.db import Activity
+    login(client)
+    did, v1 = _txt(client)
+    r = client.post("/upload", files={"file": (TXT, v1)}, follow_redirects=False)      # 같은 내용 → 버전 없음
+    assert r.status_code == 303 and _versions(did) == {}
+    v2 = v1 + NEW_LINE.encode()
+    r = client.post("/upload", files={"file": (TXT, v2)}, follow_redirects=False)      # 같은 이름 다른 내용 → v1 보관
+    assert _versions(did) == {1: v1} and _content(did) == v2 and _doc_id(TXT) == did
+    run = client.get(r.headers["location"])
+    assert "사전 설명회 홍보물 제작" in run.text                                        # 새 내용을 읽고 제안
+    with _db() as db:
+        assert any(a.text.startswith(f"새 버전(v2)을 올림: {TXT}") for a in db.scalars(select(Activity)))
+    page = client.get(f"/docs/{did}").text
+    assert "지금 v2" in page and page.count('data-testid="version-item"') == 1 and "사전 설명회 홍보물 제작" in page
+    raw = client.get(f"/docs/{did}/versions/{_vid(did, 1)}/raw")
+    assert raw.content == v1 and "_v1.txt" in raw.headers["content-disposition"]
+
+    r = client.post(f"/docs/{did}/version", files={"file": ("다른형식.docx", b"x")})          # 형식이 다르면 거절
+    assert "같은 형식(.txt)" in r.text and _versions(did) == {1: v1}
+    v3 = v2 + b"\n- v3 \xec\x88\x98\xec\xa0\x95\n"
+    client.post(f"/docs/{did}/version", files={"file": ("아무이름.txt", v3)})              # 자료 화면에서 → 이름은 그대로
+    assert _versions(did) == {1: v1, 2: v2} and _content(did) == v3 and _doc_id(TXT) == did
+
+    r = client.post(f"/docs/{did}/versions/{_vid(did, 2)}/restore", follow_redirects=False)    # v2 로 되돌리기
+    assert r.status_code == 303
+    assert _versions(did) == {1: v1, 3: v3} and _content(did) == v2                      # 지금이던 v3 이 v3 번호로 남음
+    assert "지금 v4" in client.get(f"/docs/{did}").text
+    client.post(f"/docs/{did}/versions/{_vid(did, 1)}/restore")
+    assert _versions(did) == {3: v3, 4: v2} and _content(did) == v1
+
+
+def _vid(did, n):
+    from sqlalchemy import select
+    from kgb.web.db import DocVersion
+    with _db() as db:
+        return db.scalar(select(DocVersion.id).where(DocVersion.doc_id == did, DocVersion.version == n))
+
+
+def test_deleting_an_old_version_needs_the_password_and_numbers_never_repeat(client):
+    login(client)
+    did, v1 = _txt(client)
+    client.post(f"/docs/{did}/version", files={"file": (TXT, v1 + b"\n- 2")})
+    client.post(f"/docs/{did}/version", files={"file": (TXT, v1 + b"\n- 3")})
+    assert set(_versions(did)) == {1, 2}
+    r = client.post(f"/docs/{did}/versions/{_vid(did, 1)}/delete", data={"password": "틀림"}, follow_redirects=False)
+    assert "verr=1" in r.headers["location"] and set(_versions(did)) == {1, 2}
+    assert "비밀번호가 맞지 않습니다" in client.get(r.headers["location"]).text
+    client.post(f"/docs/{did}/versions/{_vid(did, 2)}/delete", data={"password": "pw-for-tests"})
+    assert set(_versions(did)) == {1}
+    client.post(f"/docs/{did}/version", files={"file": (TXT, v1 + b"\n- 4")})
+    assert set(_versions(did)) == {1, 3}                                            # 지운 v2 번호를 다시 쓰지 않음
+    other = _doc_id(RULE)
+    assert client.post(f"/docs/{other}/versions/{_vid(did, 1)}/restore").status_code == 404   # 다른 자료의 버전은 못 건드림
+
+
+def test_old_versions_go_to_the_trash_with_the_document_and_purge_removes_them(client):
+    from sqlalchemy import select
+    from kgb.web.db import DocVersion, Trash
+    login(client)
+    did, v1 = _txt(client)
+    client.post(f"/docs/{did}/version", files={"file": (TXT, v1 + NEW_LINE.encode())})
+    assert "이전 버전 1개" in client.get(f"/docs/{did}/delete").text
+    client.post(f"/docs/{did}/delete", data={"mode": "trash", "confirm_name": TXT})
+    with _db() as db:
+        assert not db.scalars(select(DocVersion)).all()
+        tid = db.scalar(select(Trash.id))
+    client.post(f"/trash/{tid}/restore")
+    assert _versions(did) == {1: v1} and _content(did) == v1 + NEW_LINE.encode()      # 원본 바이트 그대로 복구
+    client.post(f"/docs/{did}/delete", data={"mode": "purge", "confirm_name": TXT, "password": "pw-for-tests"})
+    with _db() as db:
+        assert not db.scalars(select(DocVersion)).all() and not db.scalars(select(Trash)).all()
+
+
+def test_pending_proposals_the_new_version_no_longer_supports_are_marked_for_review(client):
+    from sqlalchemy import select
+    from kgb.web.db import Proposal
+    login(client)
+    did, v1 = _txt(client)
+    v2 = "\n".join(l for l in v1.decode().split("\n") if "학생회비" not in l).encode()   # v2 에서 이 업무 지시를 뺌
+    client.post(f"/docs/{did}/version", files={"file": (TXT, v2)})
+    with _db() as db:
+        old = {p.payload["title"]: p.payload.get("stale") for p in db.scalars(select(Proposal).where(Proposal.run_id == 1))}
+        new = {p.payload["title"] for p in db.scalars(select(Proposal).where(Proposal.run_id == 2))}
+    assert "학생회비 잔액 보고" not in new and "사전 설명회 기획안 초안" in new
+    assert old["학생회비 잔액 보고"].startswith("이전 버전(v1)의 제안 · 새 버전에는 없음")
+    assert old["사전 설명회 기획안 초안"] is None                                    # 새 버전에도 있는 제안은 그대로
+    assert "새 버전에는 없음" in client.get("/").text and "새 버전에는 없음" in client.get("/runs/1").text
+
+
+# ── 삭제 개선 4: 사업 보관 ─────────────────────────────────────────────────
+FEST = "가을축제"
+QFEST = __import__("urllib.parse").parse.quote(FEST)
+
+
+def test_archiving_a_project_takes_it_off_the_lists_but_keeps_its_documents_and_tasks(client):
+    from sqlalchemy import select
+    from kgb.web.db import Activity, Document, TaskRow
+    login(client)
+    with _db() as db:
+        docs = {d.id for d in db.scalars(select(Document).where(Document.project == FEST))}
+        tasks = {t.id for t in db.scalars(select(TaskRow).where(TaskRow.project == FEST))}
+    assert docs and tasks and f'/projects/{QFEST}"' in client.get("/").text and f">{FEST}</option>" in client.get("/").text
+    page = client.get(f"/projects/{FEST}").text
+    assert 'data-testid="archive-box"' in page and "보드에 그대로 남습니다" in page        # 남은 업무를 알려 줌
+    r = client.post(f"/projects/{FEST}/archive", data={"on": 1}, follow_redirects=False)
+    assert r.status_code == 303
+    home = client.get("/").text
+    assert f'/projects/{QFEST}"' not in home and f">{FEST}</option>" not in home          # 홈 사업 진행·선택 칸에서 내려감
+    assert "음향 리허설" in client.get("/board").text                                     # 남은 업무는 보드에 그대로
+    lst = client.get(r.headers["location"]).text
+    assert 'data-testid="archived-notice"' in lst and 'data-testid="archived-folder"' in lst
+    live = lst.split('data-testid="archived-folders"')[0]
+    assert f'href="/projects/{QFEST}"' not in live.split('data-testid="archived-notice"')[-1]
+    with _db() as db:
+        assert {d.id for d in db.scalars(select(Document).where(Document.project == FEST))} == docs
+        assert {t.id for t in db.scalars(select(TaskRow).where(TaskRow.project == FEST))} == tasks
+        assert any(a.text.startswith(f"사업 '{FEST}'을 보관함 (남은 업무") for a in db.scalars(select(Activity)))
+    folder = client.get(f"/projects/{FEST}").text
+    assert 'data-testid="archived-banner"' in folder and 'data-testid="folder-upload"' not in folder
+    tid = _task_id("음향 리허설")
+    assert f'<option value="{FEST}" selected>{FEST} (보관)</option>' in client.get(f"/tasks/{tid}").text
+    _edit(client, tid, assignee="김OO")                                                  # 업무를 고쳐도 사업이 바뀌지 않음
+    with _db() as db:
+        assert db.get(TaskRow, tid).project == FEST
+    r = client.post("/projects", data={"key": FEST, "name": "", "next": "/docs"})
+    assert "보관되어 있습니다" in r.text                                                  # 같은 이름으로 새로 만들지 않게
+
+    client.post(f"/projects/{FEST}/archive", data={"on": 0})
+    assert f'/projects/{QFEST}"' in client.get("/").text and 'data-testid="folder-upload"' in client.get(f"/projects/{FEST}").text
+    assert client.post("/projects/없는사업/archive", data={"on": 1}).status_code == 404
+
+
+def test_documents_for_an_archived_project_still_land_in_its_folder(client):
+    from sqlalchemy import select
+    from kgb.web.db import Document
+    login(client)
+    assert client.post("/projects/간식나눔/archive", data={"on": 1}, follow_redirects=False).status_code == 303
+    assert 'data-testid="archived-banner"' in client.get("/projects/간식나눔").text
+    upload(client, MINUTES)                                     # 늦게 올라온 이 사업의 회의록
+    with _db() as db:
+        assert db.scalar(select(Document.project).where(Document.filename == MINUTES)) == "간식나눔"
+    assert MINUTES in client.get("/projects/간식나눔").text

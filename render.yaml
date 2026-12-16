@@ -89,6 +89,9 @@ services:
       # 대시보드에서 직접 입력 (저장소에 커밋하지 않음)
       - key: KGB_ADMIN_PASSWORD
         sync: false
+      # (선택) 영구 삭제 비밀번호 — 임원만 알게. 없으면 로그인 비밀번호를 다시 입력
+      - key: KGB_PURGE_PASSWORD
+        sync: false
 
 databases:
   - name: kgb-db

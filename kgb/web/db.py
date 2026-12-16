@@ -54,6 +54,8 @@ class Document(Base):
     project: Mapped[str | None] = mapped_column(String(64), nullable=True)   # None = 아직 배정 전
     uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     uploaded_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 지금 버전 번호 (새 버전을 처음 올릴 때 정함, 비면 1). 이전 버전을 지워도 지금 번호가 바뀌지 않게 따로 둔다
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class TaskRow(Base):
@@ -164,6 +166,21 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(200))
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    # 보관(아카이브): 끝난 사업을 목록에서 내린다. 자료·업무는 그대로 (풀면 원래대로)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    archived_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class DocVersion(Base):
+    """자료의 이전 버전 (같은 자료를 새로 올리면 지금 내용을 여기로 옮긴다). 자료 이름은 그대로라 업무 연결이 유지된다"""
+    __tablename__ = "kgb2_doc_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    doc_id: Mapped[int] = mapped_column(Integer, index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    uploaded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # 그 버전을 올린 때
+    uploaded_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    replaced_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 
 class TaskChange(Base):

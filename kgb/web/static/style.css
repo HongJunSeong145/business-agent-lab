@@ -465,3 +465,21 @@ select.mini { width: auto; padding: 3px 28px 3px 10px; font-size: 12px; border-r
 .history > li { align-items: center; }
 .history .hist-val { white-space: nowrap; }
 @media (max-width: 600px) { .history > li { flex-direction: column; align-items: flex-start; gap: 6px; } }
+.del-form .pw-field { display: none; gap: 6px; }
+.del-form:has(input[value=purge]:checked) .pw-field { display: grid; }
+.purge-now summary { cursor: pointer; list-style: none; } .purge-now summary::-webkit-details-marker { display: none; }
+.purge-now[open] form { display: flex; gap: 6px; margin-top: 6px; } .purge-now input { width: 180px; }
+
+/* 사업 보관 */
+.archived-folders { margin-top: 14px; }
+.archived-folders summary { cursor: pointer; padding: 6px 0; }
+.archived-banner { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.archive-box { margin-top: 18px; }
+.archive-box summary { cursor: pointer; }
+/* 자료 버전 */
+.versions summary { cursor: pointer; }
+.versions form.row { margin-top: 10px; gap: 8px; flex-wrap: wrap; align-items: center; }
+.version-list li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.version-list .purge-now[open] { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.version-list .purge-now[open] form { margin-top: 0; }
+@media (max-width: 640px) { .version-list .purge-now input { width: 100%; flex: 1; } .version-list li > .grow { flex-basis: 100%; } }

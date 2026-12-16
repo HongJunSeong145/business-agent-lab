@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import quote
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from kgb.agent.checks import SETTLE_DAYS, event_dates, rule_line, task_source
@@ -39,7 +39,7 @@ from kgb.ingest.parse import ParsedDoc, UnsupportedFormat, parse_file
 
 from . import collab
 from .collab import log
-from .db import AgentRun, AgentStep, Document, Feedback, Project, Proposal, TaskRow
+from .db import AgentRun, AgentStep, DocVersion, Document, Feedback, Project, Proposal, TaskRow
 
 READ = {".pdf", ".docx", ".xlsx", ".hwpx", ".txt", ".md"}            # 에이전트가 읽는 형식
 STORE_ONLY = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pptx"}      # 보관만 (포스터·카드뉴스·발표 자료): 사업 폴더에서 보고 내려받기
@@ -87,9 +87,15 @@ def forget_parsed(filename: str) -> None:
         del _parsed[k]
 
 
-def save_upload(db: Session, filename: str, content: bytes, user: str | None) -> Document:
+def save_upload(db: Session, filename: str, content: bytes, user: str | None, target: Document | None = None) -> Document:
     """파일을 검사·저장한다. 읽는 형식은 사업을 정하지 않는다 (에이전트의 assign_group 이 정함).
-    보관만 하는 형식(이미지·PPTX)은 파일 이름으로 종류·사업을 짐작한다 (사람이 사업 폴더에서 바꿀 수 있음)"""
+    보관만 하는 형식(이미지·PPTX)은 파일 이름으로 종류·사업을 짐작한다 (사람이 사업 폴더에서 바꿀 수 있음).
+    같은 자료(같은 이름, 또는 자료 화면의 '새 버전 올리기' = target)면 지금 내용을 이전 버전으로 남기고 바꾼다.
+    이때 종류·사업은 그대로 (같은 자료이므로). doc.new_version 에 버전 번호(새 자료면 None)"""
+    if target is not None:
+        if Path(filename).suffix.lower() != Path(target.filename).suffix.lower():
+            raise UnsupportedFormat(f"새 버전은 같은 형식({Path(target.filename).suffix})으로 올려 주세요.")
+        filename = target.filename
     name = Path(filename).name
     suffix = Path(name).suffix.lower()
     if suffix == ".hwp":
@@ -99,7 +105,20 @@ def save_upload(db: Session, filename: str, content: bytes, user: str | None) ->
                                 "홍보물은 PNG, JPG, PPTX 를 올려 주세요.")
     if len(content) > MAX_BYTES:
         raise UnsupportedFormat("10MB 보다 큰 파일은 올릴 수 없습니다.")
-    doc = db.scalar(select(Document).where(Document.filename == name)) or Document(filename=name)
+    doc = db.scalar(select(Document).where(Document.filename == name))
+    if doc is not None:
+        doc.new_version = None
+        if doc.content == content:
+            return doc                                   # 같은 내용을 다시 올림 → 버전을 만들지 않음
+        v = new_version(db, doc, content, user)
+        if suffix not in STORE_ONLY:
+            _, cs = parse_document(doc)
+            doc.doc_date = (cs[0].doc_date if cs else None) or doc.doc_date
+        db.commit()
+        doc.new_version = v
+        return doc
+    doc = Document(filename=name)
+    doc.new_version = None
     doc.content, doc.uploaded_by, doc.project, doc.doc_type = content, user, None, None
     if suffix in STORE_ONLY:
         t = detect_doc_type(name, [])
@@ -117,18 +136,77 @@ def save_upload(db: Session, filename: str, content: bytes, user: str | None) ->
     return doc
 
 
+def versions(db: Session, doc: Document) -> list[DocVersion]:
+    return list(db.scalars(select(DocVersion).where(DocVersion.doc_id == doc.id).order_by(DocVersion.version.desc())))
+
+
+def current_version(db: Session, doc: Document) -> int:
+    """지금 버전 번호. 문서에 적어 둔 번호, 없으면(옛 자료) 남은 이전 버전 중 가장 큰 번호 + 1"""
+    if doc.version:
+        return doc.version
+    top = db.scalar(select(func.max(DocVersion.version)).where(DocVersion.doc_id == doc.id))
+    return (top or 0) + 1
+
+
+def new_version(db: Session, doc: Document, content: bytes, user: str | None) -> int:
+    """지금 내용을 이전 버전(지금 번호)으로 남기고 새 내용으로 바꾼다. 반환: 새 지금 버전 번호"""
+    cur = current_version(db, doc)
+    db.add(DocVersion(doc_id=doc.id, version=cur, content=doc.content, uploaded_at=doc.uploaded_at, uploaded_by=doc.uploaded_by))
+    forget_parsed(doc.filename)
+    doc.content, doc.uploaded_at, doc.uploaded_by, doc.version = content, datetime.now(), user, cur + 1
+    return cur + 1
+
+
+def restore_version(db: Session, doc: Document, v: DocVersion, who: str | None) -> int:
+    """이전 버전을 지금 내용으로. 지금 내용은 이전 버전으로 남고, 되살린 버전 줄은 지금이 되었으므로 지운다.
+    번호는 계속 올라간다 (v1 을 되살리면 지금 v3 은 v3 으로 남고 되살린 내용이 v4)"""
+    old_no, content = v.version, v.content
+    db.delete(v)
+    db.flush()
+    n = new_version(db, doc, content, who)
+    if Path(doc.filename).suffix.lower() not in STORE_ONLY:
+        _, cs = parse_document(doc)
+        doc.doc_date = (cs[0].doc_date if cs else None) or doc.doc_date
+    log(db, who or "", "upload", f"자료를 이전 버전(v{old_no})으로 되돌림: {doc.filename} (지금 v{n})")
+    db.commit()
+    return n
+
+
+def mark_outdated(db: Session, doc: Document, run: AgentRun, version: int) -> int:
+    """새 버전을 읽은 뒤: 이전 버전을 읽을 때 나온 승인 대기 제안 중 새 버전에서는 나오지 않은 것을 '재검토 필요'로.
+    (지우지 않는다 — 사람이 보고 거절하거나, 그래도 맞으면 승인) 새 버전에서도 나온 제안은 같은 제안으로 한 줄에 묶인다"""
+    now = {proposal_key(p.payload) for p in db.scalars(select(Proposal).where(Proposal.run_id == run.id))}
+    old_runs = [r.id for r in db.scalars(select(AgentRun).where(AgentRun.id != run.id))
+                if (r.trigger or {}).get("type") == "upload" and (r.trigger or {}).get("file") == doc.filename]
+    n = 0
+    for p in db.scalars(select(Proposal).where(Proposal.status == "pending", Proposal.run_id.in_(old_runs))) if old_runs else []:
+        if proposal_key(p.payload) not in now and not p.payload.get("stale"):
+            p.payload = {**p.payload, "stale": f"이전 버전(v{version - 1})의 제안 · 새 버전에는 없음 · 재검토 필요"}
+            n += 1
+    return n
+
+
+def delete_version(db: Session, doc: Document, v: DocVersion, who: str | None) -> None:
+    """이전 버전 하나를 영구 삭제 (예: 개인정보가 든 v1 을 고친 v2 로 바꾼 뒤)"""
+    n = v.version
+    db.delete(v)
+    log(db, who or "", "edit", f"자료의 이전 버전(v{n})을 영구 삭제함: {doc.filename}")
+    db.commit()
+
+
 def project_folders(db: Session) -> list[dict]:
     """사업별 폴더 요약: 사업마다 종류별 자료 수. '공통'(세칙 등 모든 사업)과 '미배정'은 자료가 있을 때만"""
     docs = db.scalars(select(Document)).all()
     out = []
-    keys = list(collab.projects(db)) + [COMMON, UNASSIGNED]
+    archived = collab.archived_projects(db)
+    keys = list(collab.active_projects(db)) + [COMMON, UNASSIGNED] + list(archived)
     for k in keys:
         mine = [d for d in docs if (d.project or UNASSIGNED) == k]
         if k in (COMMON, UNASSIGNED) and not mine:
             continue
         kinds = Counter(d.doc_type for d in mine)
         out.append({"key": k, "total": len(mine), "kinds": [(DOC_TYPES.get(t, t), kinds[t]) for t, _ in DOC_ORDER if kinds.get(t)],
-                    "last": max((d.uploaded_at for d in mine), default=None)})
+                    "last": max((d.uploaded_at for d in mine), default=None), "archived": archived.get(k)})
     return out
 
 
@@ -145,6 +223,7 @@ def project_folder(db: Session, key: str) -> dict | None:
     tcond = TaskRow.project.is_(None) if key == UNASSIGNED else TaskRow.project == key
     tasks = db.scalars(select(TaskRow).where(tcond).order_by(TaskRow.due)).all() if key != COMMON else []
     return {"key": key, "name": collab.projects(db).get(key, ""), "groups": groups, "count": len(docs), "tasks": tasks,
+            "archived": collab.archived_projects(db).get(key),
             "open": sum(t.status != "done" for t in tasks), "today": today()}
 
 
@@ -202,7 +281,10 @@ def create_project(db: Session, key: str, name: str, who: str | None) -> tuple[P
         raise ProjectError("사업 이름에는 / 를 쓸 수 없습니다.")
     if len(key) > 40 or len(name) > 200:
         raise ProjectError("사업 이름이 너무 깁니다 (짧은 이름 40자, 찾을 이름 200자).")
-    if key in (COMMON, UNASSIGNED) or db.scalar(select(Project).where(Project.key == key)):
+    old = db.scalar(select(Project).where(Project.key == key))
+    if old is not None and old.archived_at:
+        raise ProjectError(f"'{key}' 사업은 보관되어 있습니다. 자료 → 보관한 사업에서 보관을 풀어 주세요.")
+    if key in (COMMON, UNASSIGNED) or old is not None:
         raise ProjectError(f"'{key}' 사업이 이미 있습니다.")
     p = Project(key=key, name=name, created_by=who)
     db.add(p)
@@ -218,6 +300,23 @@ def create_project(db: Session, key: str, name: str, who: str | None) -> tuple[P
     log(db, who or "", "edit", f"사업 '{key}'을 만듦" + (f" — 자료 {len(moved)}개를 이 사업으로" if moved else ""))
     db.commit()
     return p, moved
+
+
+def archive_project(db: Session, key: str, who: str | None, on: bool = True) -> Project:
+    """사업 보관/풀기. 지우는 것이 아니다 — 자료·업무·기록은 그대로, 목록(홈·선택 칸·폴더)에서만 내린다.
+    남은 업무는 보드에 그대로 남는다 (할 일이 사라지면 안 되므로). 반환: 사업"""
+    p = db.scalar(select(Project).where(Project.key == key))
+    if p is None:
+        raise ProjectError("없는 사업입니다.")
+    if on and not p.archived_at:
+        p.archived_at, p.archived_by = datetime.now(), who
+        open_n = sum(t.status != "done" for t in db.scalars(select(TaskRow).where(TaskRow.project == key)))
+        log(db, who or "", "edit", f"사업 '{key}'을 보관함" + (f" (남은 업무 {open_n}건은 보드에 그대로)" if open_n else ""))
+    elif not on and p.archived_at:
+        p.archived_at = p.archived_by = None
+        log(db, who or "", "edit", f"사업 '{key}'의 보관을 풂")
+    db.commit()
+    return p
 
 
 def feedback_records(db: Session) -> list[dict]:
@@ -308,7 +407,7 @@ def home_data(db: Session) -> dict:
     docs = db.scalars(select(Document)).all()
     tasks = db.scalars(select(TaskRow)).all()
     projects = []
-    for key, name in collab.projects(db).items():
+    for key, name in collab.active_projects(db).items():       # 보관한 사업은 홈에서 내림
         kinds = Counter(d.doc_type for d in docs if d.project == key)
         mine = [t for t in tasks if t.project == key]
         stage = ("정산" if kinds.get("settlement") or kinds.get("report") else "집행" if kinds.get("manual")

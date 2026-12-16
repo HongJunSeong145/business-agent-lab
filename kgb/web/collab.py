@@ -40,6 +40,16 @@ def projects(db: Session) -> dict[str, str]:
     return {p.key: p.name for p in db.scalars(select(Project).order_by(Project.id))}
 
 
+def active_projects(db: Session) -> dict[str, str]:
+    """보관하지 않은 사업 — 선택 칸·홈의 사업 진행·폴더 목록에 쓴다.
+    (에이전트·검증은 projects(): 늦게 올라온 결과보고서도 보관한 사업 폴더로 가야 하므로)"""
+    return {p.key: p.name for p in db.scalars(select(Project).where(Project.archived_at.is_(None)).order_by(Project.id))}
+
+
+def archived_projects(db: Session) -> dict[str, Project]:
+    return {p.key: p for p in db.scalars(select(Project).where(Project.archived_at.is_not(None)).order_by(Project.archived_at.desc()))}
+
+
 def read_me(raw: str | None) -> dict | None:
     if not raw:
         return None
