@@ -1,27 +1,42 @@
-"""영구 삭제: 자료나 업무를 지우면, 그것에서 나온 모든 것을 DB 에서 함께 지운다.
+"""삭제: 자료나 업무를 지우면 그것에서 나온 것까지 함께 정리한다. 휴지통(복구 가능)과 즉시 영구 삭제 두 가지.
 
 하는 일
   자료 하나 →  그 자료에서 나온 업무(체크리스트·메모·업무 기록까지),
               그 자료를 근거로 쓴 에이전트 실행(단계·제안·피드백·실행 기록),
               다른 업무에 들어간 '그 자료 근거' 체크리스트 항목,
-              그 자료를 언급한 시스템 기록(올림·종류 변경 등)을 지우고,
+              그 자료를 언급한 시스템 기록(올림·종류 변경 등)을 본 표에서 지우고,
               그 자료 때문에 승인된 기한 변경은 원래 기한으로 되돌린다.
   업무 하나 →  체크리스트·메모·그 업무의 기록·그 업무에 대한 승인 대기 제안을 지운다.
-  삭제 사실은 '작업 기록'에 한 줄 남는다 (무엇을 지웠는지만, 내용은 남기지 않음).
-입력: DB 세션, Document 또는 TaskRow
-출력: Plan — 지우기 전에 화면에서 미리 보여 주고, 지운 뒤 요약에 쓴다
+  방식
+    trash : 지운 행의 사본과 '바뀐 값(전 → 후)'을 휴지통(kgb2_trash)에 보관. TRASH_DAYS 뒤 자동 영구 삭제, 그 전에 복구 가능.
+            복구는 같은 id 로 다시 넣고, 바뀐 값은 그 뒤 사람이 손대지 않은 칸만 되돌린다.
+    purge : 사본을 남기지 않는다(개인정보가 들어 있을 때). 기록에도 파일 이름을 남기지 않는다.
+입력: DB 세션, Document 또는 TaskRow, 방식
+출력: Plan — 지우기 전에 화면에서 미리 보여 주고, 지운 뒤 요약에 쓴다 / Trash 항목
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .collab import log
-from .db import Activity, AgentRun, ChecklistItem, Document, Feedback, Proposal, TaskRow
+from .db import Activity, AgentRun, AgentStep, ChecklistItem, Document, Feedback, Proposal, TaskRow, Trash
+
+TRASH_DAYS = int(os.environ.get("KGB_TRASH_DAYS", "30"))
+# 이만큼 지워지면 휴지통으로 옮길 때도 이름을 직접 입력한다. 기계가 만든 대기 제안은 세지 않고 사람이 만들거나 승인한 것을 센다
+LARGE_TASKS, LARGE_RUNS, LARGE_ITEMS = 3, 3, 5
+MODELS = [Document, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistItem, Activity]   # 복구할 때 넣는 순서
+BY_TABLE = {m.__tablename__: m for m in MODELS}
+
+
+class DeleteError(ValueError):
+    pass
 
 
 @dataclass
@@ -29,7 +44,7 @@ class Plan:
     tasks: list[TaskRow] = field(default_factory=list)          # 함께 지울 업무
     runs: list[AgentRun] = field(default_factory=list)          # 함께 지울 에이전트 실행
     proposals: list[Proposal] = field(default_factory=list)
-    checks: list[ChecklistItem] = field(default_factory=list)   # 남는 업무에서 지울 체크리스트 항목
+    checks: list[ChecklistItem] = field(default_factory=list)   # 지울 체크리스트 항목
     activity: list[Activity] = field(default_factory=list)
     reverts: list[tuple[TaskRow, str | None, str | None]] = field(default_factory=list)   # (업무, 지금 기한, 되돌릴 기한)
 
@@ -37,7 +52,21 @@ class Plan:
     def pending(self) -> int:
         return sum(p.status == "pending" for p in self.proposals)
 
+    @property
+    def size(self) -> int:
+        return len(self.tasks) + len(self.runs) + len(self.checks) + len(self.proposals)
 
+    @property
+    def large(self) -> bool:
+        return (len(self.tasks) >= LARGE_TASKS or len(self.runs) >= LARGE_RUNS
+                or len(self.tasks) + len(self.checks) + len(self.reverts) >= LARGE_ITEMS)
+
+    def summary(self) -> dict:
+        return {"tasks": len(self.tasks), "runs": len(self.runs), "checks": len(self.checks),
+                "pending": self.pending, "reverts": len(self.reverts)}
+
+
+# ── 찾기 ─────────────────────────────────────────────────────────────────────
 def _mentions(name: str):
     """파일 이름이 글 안에 '그 이름 그대로' 있는지. '회의록.txt' 가 '제2회의록.txt' 에 걸리지 않게 앞뒤 경계를 본다"""
     pat = re.compile(r"(?<![\w.\-])" + re.escape(name) + r"(?![\w.\-])")
@@ -86,36 +115,6 @@ def doc_plan(db: Session, doc: Document) -> Plan:
     return plan
 
 
-def _drop_runs(db: Session, run_ids: set[int]) -> None:
-    if not run_ids:
-        return
-    for f in db.scalars(select(Feedback).where(Feedback.run_id.in_(run_ids))):
-        db.delete(f)
-    db.flush()
-    for r in db.scalars(select(AgentRun).where(AgentRun.id.in_(run_ids))):
-        db.delete(r)                   # 단계는 relationship cascade 로 함께
-
-
-def delete_document(db: Session, doc: Document, who: str) -> Plan:
-    plan = doc_plan(db, doc)
-    name = doc.filename
-    for t, _, old in plan.reverts:
-        t.due = old
-    for x in plan.proposals + plan.checks + plan.activity:
-        db.delete(x)
-    db.flush()                         # 제안·피드백이 실행을 가리키므로 실행보다 먼저
-    _drop_runs(db, {r.id for r in plan.runs})
-    for t in plan.tasks:
-        db.delete(t)
-    db.delete(doc)
-    from . import service              # 순환 import 피함
-    service.forget_parsed(name)
-    log(db, who, "edit", f"자료를 영구 삭제함: {name} (업무 {len(plan.tasks)}건 · 에이전트 기록 {len(plan.runs)}건 · "
-                         f"기한 되돌림 {len(plan.reverts)}건 함께)")
-    db.commit()
-    return plan
-
-
 def task_plan(db: Session, t: TaskRow) -> Plan:
     plan = Plan(tasks=[t])
     plan.checks = list(db.scalars(select(ChecklistItem).where(ChecklistItem.task_id == t.id)))
@@ -124,12 +123,147 @@ def task_plan(db: Session, t: TaskRow) -> Plan:
     return plan
 
 
-def delete_task(db: Session, t: TaskRow, who: str) -> Plan:
+# ── 사본 (휴지통) ─────────────────────────────────────────────────────────────
+def _enc(v):
+    return {"$dt": v.isoformat()} if isinstance(v, datetime) else v
+
+
+def _dec(v):
+    return datetime.fromisoformat(v["$dt"]) if isinstance(v, dict) and set(v) == {"$dt"} else v
+
+
+def _snap(obj) -> dict:
+    cols = {c.key: _enc(getattr(obj, c.key)) for c in obj.__table__.columns if c.key != "content"}
+    return {"t": obj.__tablename__, "v": cols}
+
+
+class _Patches:
+    """본 표에 남는 행의 값을 바꿀 때 '전 → 후'를 적어 둔다 (휴지통에서 복구할 때 되돌리려고)"""
+
+    def __init__(self):
+        self.items: list[dict] = []
+
+    def set(self, obj, **values) -> None:
+        before = {k: _enc(getattr(obj, k)) for k in values}
+        for k, v in values.items():
+            setattr(obj, k, v)
+        self.items.append({"t": obj.__tablename__, "id": obj.id, "before": before,
+                           "after": {k: _enc(v) for k, v in values.items()}})
+
+
+def _remove(db: Session, plan: Plan, extra: list | None = None) -> list[dict]:
+    """plan 의 행을 본 표에서 지우고 사본을 돌려준다. 가리키는 쪽(제안·피드백·단계·체크리스트)부터"""
+    runs = plan.runs
+    feedback = list(db.scalars(select(Feedback).where(Feedback.run_id.in_([r.id for r in runs])))) if runs else []
+    steps = [s for r in runs for s in r.steps]
+    rows = [*(extra or []), *plan.tasks, *runs, *steps, *plan.proposals, *feedback, *plan.checks, *plan.activity]
+    snaps = [_snap(x) for x in rows]
+    for group in (plan.proposals + feedback + plan.checks + plan.activity, runs, plan.tasks, extra or []):   # 단계는 실행과 함께(cascade)
+        for x in group:
+            db.delete(x)
+        db.flush()
+    return snaps
+
+
+def _keep(db: Session, kind: str, label: str, who: str, plan: Plan, snaps: list[dict], patches: _Patches,
+          content: bytes | None = None) -> Trash:
+    tr = Trash(kind=kind, label=label, deleted_by=who, purge_after=datetime.now() + timedelta(days=TRASH_DAYS),
+               summary=plan.summary(), payload={"rows": snaps, "patches": patches.items}, content=content)
+    db.add(tr)
+    db.flush()
+    return tr
+
+
+# ── 지우기 ───────────────────────────────────────────────────────────────────
+def check_confirm(plan: Plan, mode: str, label: str, typed: str) -> None:
+    """영구 삭제이거나 지워지는 양이 많으면 이름을 그대로 입력해야 한다 (실수로 누르지 않게)"""
+    if mode not in ("trash", "purge"):
+        raise DeleteError("삭제 방식을 고르세요.")
+    if (mode == "purge" or plan.large) and (typed or "").strip() != label:
+        raise DeleteError("확인을 위해 이름을 그대로 입력하세요." if not typed else "입력한 이름이 다릅니다. 그대로 입력하세요.")
+
+
+def delete_document(db: Session, doc: Document, who: str, mode: str = "trash") -> tuple[Plan, Trash | None]:
+    plan = doc_plan(db, doc)
+    name, content = doc.filename, doc.content
+    patches = _Patches()
+    for t, _, old in plan.reverts:
+        patches.set(t, due=old)
+    snaps = _remove(db, plan, extra=[doc])
+    from . import service              # 순환 import 피함
+    service.forget_parsed(name)
+    s = plan.summary()
+    counts = f"업무 {s['tasks']}건 · 에이전트 기록 {s['runs']}건 · 기한 되돌림 {s['reverts']}건"
+    tr = None
+    if mode == "trash":
+        tr = _keep(db, "doc", name, who, plan, snaps, patches, content)
+        log(db, who, "edit", f"자료를 휴지통으로 옮김: {name} ({counts} 함께, {TRASH_DAYS}일 뒤 자동 영구 삭제)")
+    else:
+        log(db, who, "edit", f"개인정보가 든 자료 1개를 즉시 영구 삭제함 ({counts} 함께)")
+    db.commit()
+    return plan, tr
+
+
+def delete_task(db: Session, t: TaskRow, who: str, mode: str = "trash") -> tuple[Plan, Trash | None]:
     plan = task_plan(db, t)
     title, dept = t.title, t.department
-    for x in plan.checks + plan.activity + plan.proposals:
-        db.delete(x)
-    db.delete(t)
-    log(db, who, "edit", f"업무를 영구 삭제함: {title} (체크리스트 {len(plan.checks)}개 · 메모·기록 {len(plan.activity)}건 함께)", dept, None)
+    snaps = _remove(db, plan)
+    counts = f"체크리스트 {len(plan.checks)}개 · 메모·기록 {len(plan.activity)}건"
+    tr = None
+    if mode == "trash":
+        tr = _keep(db, "task", title, who, plan, snaps, _Patches())
+        log(db, who, "edit", f"업무를 휴지통으로 옮김: {title} ({counts} 함께)", dept, None)
+    else:
+        log(db, who, "edit", f"업무를 즉시 영구 삭제함 ({counts} 함께)", dept, None)
     db.commit()
-    return plan
+    return plan, tr
+
+
+# ── 휴지통 ───────────────────────────────────────────────────────────────────
+def purge_expired(db: Session) -> int:
+    """기간이 지난 휴지통 항목을 영구 삭제 (따로 예약 작업이 없어 화면을 열 때마다 확인)"""
+    n = db.execute(delete(Trash).where(Trash.purge_after < datetime.now())).rowcount or 0
+    if n:
+        db.commit()
+    return n
+
+
+def trash_items(db: Session) -> list[Trash]:
+    purge_expired(db)
+    return list(db.scalars(select(Trash).order_by(Trash.created_at.desc())))
+
+
+def restore(db: Session, tr: Trash, who: str) -> str:
+    """휴지통 → 본 표. 같은 이름의 자료가 새로 올라와 있으면 막는다(자료 이름은 하나만)"""
+    rows = tr.payload.get("rows", [])
+    doc_row = next((r for r in rows if r["t"] == Document.__tablename__), None)
+    if doc_row and db.scalar(select(Document).where(Document.filename == doc_row["v"]["filename"])):
+        raise DeleteError(f"같은 이름의 자료({doc_row['v']['filename']})가 이미 있어 복구할 수 없습니다. 그 자료의 이름을 바꾸거나 지운 뒤 다시 하세요.")
+    for model in MODELS:
+        for r in (r for r in rows if r["t"] == model.__tablename__):
+            vals = {k: _dec(v) for k, v in r["v"].items()}
+            if model is Document:
+                vals["content"] = tr.content or b""
+            if db.get(model, vals["id"]) is not None:     # 번호를 다시 쓰지 않으므로 생기면 안 됨 — 조용히 빠뜨리지 않고 멈춘다
+                raise DeleteError("복구할 행의 번호가 이미 쓰이고 있어 복구할 수 없습니다. 관리자에게 알려 주세요.")
+            db.add(model(**vals))
+        db.flush()
+    for p in tr.payload.get("patches", []):
+        obj = db.get(BY_TABLE[p["t"]], p["id"])
+        if obj is None:
+            continue
+        for k, before in p["before"].items():
+            if _enc(getattr(obj, k)) == p["after"][k]:      # 그 뒤 사람이 바꾸지 않은 칸만
+                setattr(obj, k, _dec(before))
+    label = tr.label
+    log(db, who, "edit", f"휴지통에서 복구함: {label}")
+    db.delete(tr)
+    db.commit()
+    return label
+
+
+def purge_now(db: Session, tr: Trash, who: str) -> None:
+    kind = "자료" if tr.kind == "doc" else "업무"
+    db.delete(tr)
+    log(db, who, "edit", f"휴지통의 {kind} 1개를 영구 삭제함")
+    db.commit()

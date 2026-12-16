@@ -2,8 +2,8 @@
 {% block title %}자료 삭제 · {{ doc.filename }} · KGB_Agent{% endblock %}
 {% block body %}
 <p class="crumbs"><a href="/docs/{{ doc.id }}">‹ {{ doc.filename }}</a></p>
-<h1 class="h1">자료를 영구히 지울까요?</h1>
-<p class="muted">지우면 되돌릴 수 없습니다. 데이터베이스에서 아래 항목이 모두 함께 지워집니다.</p>
+<h1 class="h1">자료 지우기</h1>
+<p class="muted">아래 항목이 함께 정리됩니다. 휴지통으로 옮기면 {{ days }}일 안에 복구할 수 있습니다.</p>
 
 <div class="card danger-card" data-testid="delete-plan">
   <ul class="plan-list">
@@ -20,11 +20,20 @@
     {% if plan.reverts %}<li data-testid="plan-reverts"><strong>원래 기한으로 되돌릴 업무 {{ plan.reverts | length }}건</strong>
       <ul class="sub">{% for t, cur, old in plan.reverts %}<li>{{ t.title }} <span class="muted small">{{ cur }} → {{ old or '기한 없음' }}</span></li>{% endfor %}</ul></li>{% endif %}
   </ul>
-  <p class="muted small">직접 만든 업무와 다른 자료에서 나온 업무는 남습니다. 삭제 사실(파일 이름과 건수)만 작업 기록에 남습니다.</p>
-  <form method="post" action="/docs/{{ doc.id }}/delete" class="row">
-    <input type="hidden" name="confirm" value="yes">
-    <button class="btn danger" data-testid="confirm-delete">영구 삭제</button>
-    <a class="btn" href="/docs/{{ doc.id }}">취소</a>
+  <p class="muted small">직접 만든 업무와 다른 자료에서 나온 업무는 남습니다.</p>
+
+  {% if error %}<p class="form-error" role="alert" data-testid="delete-error">{{ error }}</p>{% endif %}
+  <form method="post" action="/docs/{{ doc.id }}/delete" class="del-form{{ ' large' if plan.large }}">
+    <label class="choice"><input type="radio" name="mode" value="trash" {{ 'checked' if mode != 'purge' }} data-testid="mode-trash">
+      <span><strong>휴지통으로 옮기기</strong><br><span class="muted small">{{ days }}일 동안 복구할 수 있고, 그 뒤 자동으로 영구 삭제됩니다.</span></span></label>
+    <label class="choice"><input type="radio" name="mode" value="purge" {{ 'checked' if mode == 'purge' }} data-testid="mode-purge">
+      <span><strong>개인정보가 들어 있어 즉시 영구 삭제</strong><br><span class="muted small">학우 이름·연락처·학번·계좌 등이 들어 있을 때. 사본을 남기지 않으며 복구할 수 없습니다. 작업 기록에도 파일 이름을 남기지 않습니다.</span></span></label>
+    <label class="name-field">확인을 위해 파일 이름을 그대로 입력하세요{% if plan.large %} <span class="muted small">(함께 지워지는 것이 많아 휴지통으로 옮길 때도 필요)</span>{% endif %}
+      <input name="confirm_name" autocomplete="off" spellcheck="false" placeholder="{{ doc.filename }}" data-testid="confirm-name"></label>
+    <div class="row">
+      <button class="btn danger" data-testid="confirm-delete">지우기</button>
+      <a class="btn" href="/docs/{{ doc.id }}">취소</a>
+    </div>
   </form>
 </div>
 {% endblock %}

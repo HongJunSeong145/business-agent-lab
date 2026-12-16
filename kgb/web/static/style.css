@@ -445,3 +445,14 @@ select.mini { width: auto; padding: 3px 28px 3px 10px; font-size: 12px; border-r
 .danger-card { border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
 .plan-list { margin: 0 0 12px; padding-left: 18px; display: grid; gap: 10px; }
 .plan-list .sub { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.form-error { color: var(--warn); background: var(--warn-bg); padding: 10px 14px; border-radius: var(--r-s); margin: 10px 0; }
+.del-form { display: grid; gap: 12px; margin-top: 14px; }
+.del-form .choice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--r-s); background: var(--fill); cursor: pointer; }
+.del-form .choice:has(input:checked) { outline: 2px solid var(--accent); background: var(--accent-fill); }
+.del-form .choice input { margin-top: 4px; accent-color: var(--accent); }
+.del-form .name-field { display: none; gap: 6px; }
+.del-form.large .name-field, .del-form:has(input[value=purge]:checked) .name-field { display: grid; }
+.toast { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 12px 16px; margin-bottom: 18px; border-radius: var(--r-s);
+  background: var(--card); box-shadow: var(--shadow); border-left: 4px solid var(--accent); }
+.trash-link { font-weight: 400; margin-left: 8px; }
+.trash-row { align-items: center !important; }

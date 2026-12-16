@@ -30,7 +30,7 @@
     <label>담당<input name="assignee" maxlength="40" value="{{ t.assignee or '' }}"></label>
     <button class="btn primary">저장</button>
   </form>
-  <form method="post" action="/tasks/{{ t.id }}/delete" onsubmit="return confirm('이 업무를 영구히 지울까요? 체크리스트·메모·기록과 이 업무에 대한 승인 대기 제안이 함께 지워지고 되돌릴 수 없습니다.')"><button class="link small warn" data-testid="task-delete">업무 영구 삭제</button></form>
+  <form method="post" action="/tasks/{{ t.id }}/delete" onsubmit="return confirm('이 업무를 휴지통으로 옮길까요? 체크리스트·메모·기록과 이 업무에 대한 승인 대기 제안도 함께 옮겨지고, 30일 안에 휴지통에서 복구할 수 있습니다.')"><button class="link small warn" data-testid="task-delete">업무 지우기</button></form>
 </details>
 
 <div class="layout">

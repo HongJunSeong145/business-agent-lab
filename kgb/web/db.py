@@ -32,7 +32,9 @@ def database_url() -> str:
 
 
 class Base(DeclarativeBase):
-    pass
+    # SQLite 는 지운 행의 번호를 다시 쓴다 → 휴지통에서 같은 번호로 복구할 수 없게 됨. AUTOINCREMENT 로 막는다
+    # (PostgreSQL 시퀀스는 원래 다시 쓰지 않음)
+    __table_args__ = {"sqlite_autoincrement": True}
 
 
 class User(Base):
@@ -162,6 +164,21 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(200))
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class Trash(Base):
+    """휴지통: 지운 자료·업무를 '그 행들의 사본 + 바뀐 값 기록'으로 보관한다. 본 표에서는 지우므로 다른 화면·검색은 손대지 않아도 된다.
+    purge_after 가 지나면 자동으로 영구 삭제. 복구하면 같은 id 로 다시 넣는다"""
+    __tablename__ = "kgb2_trash"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8))                 # doc | task
+    label: Mapped[str] = mapped_column(String(255))              # 파일 이름 또는 업무 이름
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    deleted_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    purge_after: Mapped[datetime] = mapped_column(DateTime)
+    summary: Mapped[dict] = mapped_column(JSON)                  # 화면용 건수
+    payload: Mapped[dict] = mapped_column(JSON)                  # {"rows": [...], "patches": [...]}
+    content: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)   # 자료 원본
 
 
 class Setting(Base):

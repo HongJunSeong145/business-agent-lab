@@ -33,7 +33,16 @@
   <form method="post" action="/logout" class="logout"><span class="muted">{{ user }}</span> <button class="link">로그아웃</button></form>
 </header>
 {% endif %}
-<main class="page">{% block body %}{% endblock %}</main>
+<main class="page">
+{%- set qp = request.query_params if request else {} %}
+{%- if qp.get('trashed', '').isdigit() %}
+<div class="toast" role="status" data-testid="trashed-notice">휴지통으로 옮겼습니다.
+  <form method="post" action="/trash/{{ qp.get('trashed') }}/restore" class="inline"><button class="link" data-testid="undo">실행 취소</button></form>
+  <a href="/trash">휴지통 보기</a></div>
+{%- elif qp.get('purged') %}<div class="toast" role="status" data-testid="purged-notice">영구 삭제했습니다.</div>
+{%- elif qp.get('restored') %}<div class="toast" role="status" data-testid="restored-notice">‘{{ qp.get('restored') }}’을(를) 복구했습니다.</div>
+{%- endif %}
+{% block body %}{% endblock %}</main>
 {% if user %}
 <nav class="tabbar" aria-label="하단 메뉴">
   {% for href, label, short, on, icon in tabs %}<a href="{{ href }}" class="{{ 'on' if on }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{ '2' if on else '1.6' }}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ icon }}"/></svg>{{ short }}</a>{% endfor %}

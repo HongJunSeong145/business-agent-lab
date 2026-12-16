@@ -1,4 +1,5 @@
 """웹 API 테스트: 로그인 → 업로드 → 에이전트 실행 기록 → 근거 카드 → 원문 → 피드백 → 제안 승인. 임시 SQLite DB 사용."""
+import os
 import re
 
 import pytest
@@ -9,7 +10,12 @@ ROOT_FILES = __import__("pathlib").Path(__file__).resolve().parents[2] / "data" 
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'kgb.sqlite3'}")
+    # 기본은 임시 SQLite. KGB_TEST_DATABASE_URL 을 주면 그 DB(예: 배포와 같은 PostgreSQL)를 비우고 같은 테스트를 돌린다
+    pg = os.environ.get("KGB_TEST_DATABASE_URL")
+    monkeypatch.setenv("DATABASE_URL", pg or f"sqlite:///{tmp_path / 'kgb.sqlite3'}")
+    if pg:
+        from kgb.web.db import Base, init_db
+        Base.metadata.drop_all(init_db(pg))
     monkeypatch.setenv("KGB_TODAY", "2026-11-18")
     monkeypatch.setenv("KGB_POLICY", "rule")
     monkeypatch.setenv("KGB_ADMIN_PASSWORD", "pw-for-tests")
@@ -611,7 +617,7 @@ def test_fixing_a_document_kind_changes_how_the_agent_reads_it(empty):
         assert ws.files["OT_계획_초안.txt"].doc_type == "plan"
 
 
-# ── 영구 삭제 ────────────────────────────────────────────────────────────────
+# ── 삭제·휴지통 ──────────────────────────────────────────────────────────────
 def _db():
     from kgb.web.db import SessionLocal
     return SessionLocal()
@@ -624,60 +630,142 @@ def _doc_id(name):
         return db.scalar(select(Document.id).where(Document.filename == name))
 
 
-def test_deleting_minutes_removes_everything_that_came_from_it(client):
+def _state():
+    """본 표 전체의 (표 → id 집합) — 지웠다가 복구하면 그대로 돌아와야 한다"""
     from sqlalchemy import select
-    from kgb.web.db import Activity, AgentRun, ChecklistItem, Document, Proposal, TaskRow
-    name = "제14차_정기회의록_20261117.docx"
-    login(client)
+    from kgb.web.db import Activity, AgentRun, AgentStep, ChecklistItem, Document, Feedback, Proposal, TaskRow
+    with _db() as db:
+        return {m.__tablename__: {x.id for x in db.scalars(select(m))}
+                for m in (Document, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistItem, Activity)}
+
+
+MINUTES = "제14차_정기회의록_20261117.docx"
+
+
+def _minutes_with_work(client):
+    """회의록 업로드 → 제안 2건 승인 → 체크리스트·메모, 다른 업무에 '이 자료 근거' 체크리스트"""
+    from sqlalchemy import select
+    from kgb.web.db import ChecklistItem, TaskRow
     with _db() as db:
         before = {t.id for t in db.scalars(select(TaskRow))}
-    page = upload(client, name)
+    page = upload(client, MINUTES)
     run_id = int(re.search(r"/runs/(\d+)", str(page.url)).group(1))
-    pids = re.findall(r"/proposals/(\d+)/approve", page.text)
-    for pid in pids[:2]:
+    for pid in re.findall(r"/proposals/(\d+)/approve", page.text)[:2]:
         client.post(f"/proposals/{pid}/approve")
     with _db() as db:
         made = [t for t in db.scalars(select(TaskRow)) if t.id not in before]
         other = db.scalar(select(TaskRow).where(TaskRow.title == "음향 리허설"))
-        # 남는 업무에 '이 자료 근거' 체크리스트 항목 하나
-        db.add(ChecklistItem(task_id=other.id, text="회의록 근거 항목", evidence={"file": name, "chunk_id": f"{name}#7"}))
+        db.add(ChecklistItem(task_id=other.id, text="회의록 근거 항목", evidence={"file": MINUTES, "chunk_id": f"{MINUTES}#7"}))
         db.commit()
-        made_ids, other_id = [t.id for t in made], other.id
-    assert len(made_ids) == 2 and all(t.source.startswith(name + "#") for t in made)
+        made_ids, titles, other_id = [t.id for t in made], [t.title for t in made], other.id
     client.post(f"/tasks/{made_ids[0]}/checklist", data={"text": "견적 3곳 받기"})
     client.post(f"/tasks/{made_ids[0]}/comment", data={"text": "내일까지 할게요"})
     client.post(f"/tasks/{other_id}/checklist", data={"text": "직접 적은 항목"})
-
-    did = _doc_id(name)
-    client.post(f"/docs/{did}/type", data={"doc_type": "minutes"})          # 실행과 무관한 기록(자료 종류 변경)도 남김
-    plan = client.get(f"/docs/{did}/delete").text
-    assert 'data-testid="plan-tasks"' in plan and "업무 2건" in plan
-    assert all(t.title in plan for t in made) and "승인 대기 제안 2건" in plan
-    assert client.post(f"/docs/{did}/delete").status_code == 400            # 확인 없이 지우지 않음
-    r = client.post(f"/docs/{did}/delete", data={"confirm": "yes"}, follow_redirects=False)
-    assert r.status_code == 303 and "deleted=2" in r.headers["location"]
-    assert 'data-testid="deleted-notice"' in client.get(r.headers["location"]).text
-
-    with _db() as db:
-        assert db.scalar(select(Document).where(Document.filename == name)) is None
-        assert not [t for t in db.scalars(select(TaskRow)) if (t.source or "").startswith(name)]
-        assert {t.id for t in db.scalars(select(TaskRow))} == before                 # 원래 업무는 그대로
-        assert db.get(AgentRun, run_id) is None
-        assert not db.scalars(select(Proposal).where(Proposal.run_id == run_id)).all()
-        assert not db.scalars(select(Activity).where(Activity.task_id.in_(made_ids))).all()
-        assert not db.scalars(select(ChecklistItem).where(ChecklistItem.task_id.in_(made_ids))).all()
-        left = [c.text for c in db.scalars(select(ChecklistItem).where(ChecklistItem.task_id == other_id))]
-        assert left == ["직접 적은 항목"]                                          # 이 자료 근거 항목만 빠짐
-        logs = [a.text for a in db.scalars(select(Activity)) if name in a.text]
-        assert len(logs) == 1 and logs[0].startswith("자료를 영구 삭제함")
-    assert client.get(f"/api/runs/{run_id}").status_code == 404
-    assert client.get(f"/docs/{did}").status_code == 404
-    assert all(t.title not in client.get("/").text for t in made)
+    client.post(f"/docs/{_doc_id(MINUTES)}/type", data={"doc_type": "minutes"})   # 실행과 무관한 기록도 하나
+    return run_id, made_ids, titles, other_id, before
 
 
-def test_deleting_the_plan_puts_back_due_dates_it_moved(client):
+def test_trash_removes_everything_from_the_minutes_and_restore_brings_it_back(client):
     from sqlalchemy import select
-    from kgb.web.db import Proposal, TaskRow
+    from kgb.web.db import Activity, ChecklistItem, Document, TaskRow, Trash
+    login(client)
+    run_id, made_ids, titles, other_id, before = _minutes_with_work(client)
+    did = _doc_id(MINUTES)
+    with _db() as db:
+        content = db.get(Document, did).content
+    full = _state()
+
+    plan = client.get(f"/docs/{did}/delete").text
+    assert "업무 2건" in plan and all(t in plan for t in titles) and "승인 대기 제안 2건" in plan
+    r = client.post(f"/docs/{did}/delete", data={"mode": "trash"}, follow_redirects=False)
+    assert r.status_code == 303 and "trashed=" in r.headers["location"]
+    page = client.get(r.headers["location"]).text
+    assert 'data-testid="trashed-notice"' in page and 'data-testid="undo"' in page
+    with _db() as db:
+        assert db.scalar(select(Document).where(Document.filename == MINUTES)) is None
+        assert {t.id for t in db.scalars(select(TaskRow))} == before                 # 원래 업무는 그대로
+        assert [c.text for c in db.scalars(select(ChecklistItem).where(ChecklistItem.task_id == other_id))] == ["직접 적은 항목"]
+        logs = [a.text for a in db.scalars(select(Activity)) if MINUTES in a.text]
+        assert len(logs) == 1 and logs[0].startswith("자료를 휴지통으로 옮김")
+        assert db.scalar(select(Trash)).label == MINUTES
+    assert client.get(f"/api/runs/{run_id}").status_code == 404
+    assert all(t not in client.get("/").text for t in titles)
+    assert MINUTES in client.get("/trash").text
+
+    tid = int(re.search(r"trashed=(\d+)", r.headers["location"]).group(1))
+    r = client.post(f"/trash/{tid}/restore", follow_redirects=False)
+    assert r.status_code == 303 and "restored=" in r.headers["location"]
+    after = _state()
+    for table, ids in full.items():                     # 기록 표는 '휴지통으로 옮김·복구함' 두 줄만 늘어남
+        assert ids <= after[table], table
+        assert len(after[table] - ids) == (2 if table == "kgb2_activity" else 0), table
+    with _db() as db:
+        assert db.get(Document, did).content == content and db.scalar(select(Trash)) is None
+    assert client.get(f"/api/runs/{run_id}").status_code == 200
+    assert client.get(f"/docs/{did}").status_code == 200
+
+
+def test_personal_data_delete_is_immediate_needs_the_name_and_keeps_no_copy(client):
+    from sqlalchemy import select
+    from kgb.web.db import Activity, Document, Trash
+    login(client)
+    _minutes_with_work(client)
+    did = _doc_id(MINUTES)
+    r = client.post(f"/docs/{did}/delete", data={"mode": "purge"})
+    assert r.status_code == 400 and 'data-testid="delete-error"' in r.text
+    r = client.post(f"/docs/{did}/delete", data={"mode": "purge", "confirm_name": "다른이름.docx"})
+    assert r.status_code == 400 and _doc_id(MINUTES) == did
+    r = client.post(f"/docs/{did}/delete", data={"mode": "purge", "confirm_name": MINUTES}, follow_redirects=False)
+    assert r.status_code == 303 and "purged=1" in r.headers["location"]
+    with _db() as db:
+        assert db.get(Document, did) is None and db.scalar(select(Trash)) is None
+        assert not [a for a in db.scalars(select(Activity)) if MINUTES in a.text]      # 기록에도 파일 이름 없음
+        assert any(a.text.startswith("개인정보가 든 자료 1개를 즉시 영구 삭제함") for a in db.scalars(select(Activity)))
+
+
+def test_large_deletes_need_the_name_even_for_the_trash(client):
+    from kgb.web import purge
+    login(client)
+    _minutes_with_work(client)                         # 업무 2 + 체크리스트 2 = 4 → 아직 작음
+    did = _doc_id(MINUTES)
+    page = client.get(f"/docs/{did}/delete").text
+    assert 'del-form large' not in page
+    pid = re.findall(r"/proposals/(\d+)/approve", client.get("/").text)[0]
+    client.post(f"/proposals/{pid}/approve")            # 업무 3건 → 큼
+    assert 'del-form large' in client.get(f"/docs/{did}/delete").text
+    assert client.post(f"/docs/{did}/delete", data={"mode": "trash"}).status_code == 400
+    assert client.post(f"/docs/{did}/delete", data={"mode": "trash", "confirm_name": MINUTES}, follow_redirects=False).status_code == 303
+    small = purge.Plan(tasks=[object()])
+    assert not small.large                              # 작은 삭제는 이름 없이 휴지통으로
+    purge.check_confirm(small, "trash", "x", "")
+
+
+def test_trash_expires_and_restore_refuses_a_name_clash(client):
+    from datetime import datetime, timedelta
+    from sqlalchemy import select
+    from kgb.web.db import Trash
+    login(client)
+    upload(client, MINUTES)
+    did = _doc_id(MINUTES)
+    client.post(f"/docs/{did}/delete", data={"mode": "trash", "confirm_name": MINUTES})
+    upload(client, MINUTES)                             # 같은 이름으로 다시 올림
+    with _db() as db:
+        tid = db.scalar(select(Trash.id))
+    r = client.post(f"/trash/{tid}/restore")
+    assert r.status_code == 409 and "같은 이름의 자료" in r.text
+    with _db() as db:
+        db.get(Trash, tid).purge_after = datetime.now() - timedelta(minutes=1)
+        db.commit()
+    assert 'data-testid="trash-empty"' in client.get("/trash").text   # 기간 지난 항목은 자동 영구 삭제
+    with _db() as db:
+        assert db.get(Trash, tid) is None
+    r = client.post(f"/trash/{tid}/restore", follow_redirects=False)
+    assert r.headers["location"] == "/trash?error=gone"
+
+
+def test_deleting_the_plan_puts_back_due_dates_it_moved_and_restore_reapplies_them(client):
+    from sqlalchemy import select
+    from kgb.web.db import Proposal, TaskRow, Trash
     login(client)
     tid = _task_id("푸드트럭·부스 배치도 확정")
     with _db() as db:
@@ -692,13 +780,38 @@ def test_deleting_the_plan_puts_back_due_dates_it_moved(client):
         assert db.get(TaskRow, tid).due == new_due != old_due
     did = _doc_id(src)
     assert 'data-testid="plan-reverts"' in client.get(f"/docs/{did}/delete").text
-    client.post(f"/docs/{did}/delete", data={"confirm": "yes"})
+    client.post(f"/docs/{did}/delete", data={"mode": "trash", "confirm_name": src})
+    with _db() as db:
+        assert db.get(TaskRow, tid).due == old_due                               # 업무는 남고 기한만 원래대로
+        trash_id = db.scalar(select(Trash.id))
+    client.post(f"/trash/{trash_id}/restore")
+    with _db() as db:
+        assert db.get(TaskRow, tid).due == new_due                               # 복구하면 바뀐 기한도 다시
+
+
+def test_restore_does_not_overwrite_what_people_changed_after_the_delete(client):
+    from sqlalchemy import select
+    from kgb.web.db import Proposal, TaskRow, Trash
+    login(client)
+    tid = _task_id("푸드트럭·부스 배치도 확정")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    with _db() as db:
+        p = next(p for p in db.scalars(select(Proposal).where(Proposal.status == "pending"))
+                 if p.payload["op"] == "update" and p.payload["task_id"] == f"T{tid}")
+        pid, src = p.id, p.payload["source_chunk_id"].rsplit("#", 1)[0]
+    client.post(f"/proposals/{pid}/approve")
+    client.post(f"/docs/{_doc_id(src)}/delete", data={"mode": "trash", "confirm_name": src})
     with _db() as db:
         t = db.get(TaskRow, tid)
-        assert t is not None and t.due == old_due                                # 업무는 남고 기한만 원래대로
+        client.post(f"/tasks/{tid}/edit", data={"title": t.title, "department": t.department, "project": t.project or "",
+                                                "due": "2026-11-30", "assignee": ""})
+        trash_id = db.scalar(select(Trash.id))
+    client.post(f"/trash/{trash_id}/restore")
+    with _db() as db:
+        assert db.get(TaskRow, tid).due == "2026-11-30"                         # 사람이 고친 값은 그대로
 
 
-def test_deleting_a_task_removes_its_checklist_notes_and_pending_proposals(client):
+def test_deleting_a_task_goes_to_the_trash_with_its_notes_and_comes_back(client):
     from sqlalchemy import select
     from kgb.web.db import Activity, ChecklistItem, Proposal, TaskRow
     login(client)
@@ -706,12 +819,17 @@ def test_deleting_a_task_removes_its_checklist_notes_and_pending_proposals(clien
     client.post(f"/tasks/{tid}/help", data={"text": ""})                     # 이 업무에 대한 기한 조정 제안(대기)
     client.post(f"/tasks/{tid}/checklist", data={"text": "업체 연락"})
     client.post(f"/tasks/{tid}/comment", data={"text": "메모"})
+    full = _state()
     r = client.post(f"/tasks/{tid}/delete", follow_redirects=False)
-    assert r.status_code == 303
+    assert r.status_code == 303 and "trashed=" in r.headers["location"]
     with _db() as db:
         assert db.get(TaskRow, tid) is None
         assert not db.scalars(select(ChecklistItem).where(ChecklistItem.task_id == tid)).all()
         assert not db.scalars(select(Activity).where(Activity.task_id == tid)).all()
         assert not [p for p in db.scalars(select(Proposal).where(Proposal.status == "pending"))
                     if p.payload.get("task_id") == f"T{tid}"]
-        assert any(a.text.startswith("업무를 영구 삭제함: 푸드트럭·부스 배치도 확정") for a in db.scalars(select(Activity)))
+    trash_id = int(re.search(r"trashed=(\d+)", r.headers["location"]).group(1))
+    client.post(f"/trash/{trash_id}/restore")
+    after = _state()
+    assert all(ids <= after[t] for t, ids in full.items())
+    assert "업체 연락" in client.get(f"/tasks/{tid}").text

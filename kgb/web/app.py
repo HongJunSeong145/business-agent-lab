@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -40,7 +41,7 @@ from . import purge
 from . import contacts as contacts_svc
 from . import service
 from .auth import COOKIE, MAX_AGE, make_cookie, read_cookie, verify_password
-from .db import AgentRun, ChecklistItem, Document, Feedback, Proposal, SessionLocal, TaskRow, User, init_db
+from .db import AgentRun, ChecklistItem, Document, Feedback, Proposal, SessionLocal, TaskRow, Trash, User, init_db
 
 HERE = Path(__file__).resolve().parent
 TYPE_KO = service.DOC_TYPES
@@ -51,6 +52,8 @@ ACTION_KO = {"search_references": "근거 찾기", "extract_tasks": "할 일 추
 @asynccontextmanager
 async def lifespan(_app):
     init_db()
+    with SessionLocal() as s:
+        purge.purge_expired(s)           # 기간 지난 휴지통 항목 (화면을 열 때도 확인)
     yield
 
 
@@ -168,6 +171,7 @@ def home(request: Request, cerr: str = "", scope: str = "", m: str = "", user: s
     me = collab.read_me(request.cookies.get(collab.ME_COOKIE))
     dept = None if scope == "all" or not me else (me.get("dept") or None)
     t0 = service.today()
+    purge.purge_expired(db)
     return page(request, "home.html", d=service.home_data(db), contacts=contacts_svc.grouped(db),
                 cal=service.calendar_data(db, m or None, dept), cal_extra="&scope=all" if scope == "all" else "",
                 cerr=contacts_svc.MESSAGES.get(cerr, ""), today=collab.today_view(db, t0, dept), scope_dept=dept,
@@ -300,10 +304,9 @@ def feedback(run_id: int = Form(...), item_index: int = Form(...), kind: str = F
 @app.get("/docs", response_class=HTMLResponse)
 def docs_list(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
     docs = db.scalars(select(Document).order_by(Document.project, Document.doc_date)).all()
-    moved, deleted = request.query_params.get("moved"), request.query_params.get("deleted")
+    moved = request.query_params.get("moved")
     return page(request, "docs.html", docs=docs, moved=int(moved) if moved and moved.isdigit() else None,
-                deleted=int(deleted) if deleted and deleted.isdigit() else None,
-                folders=service.project_folders(db))
+                folders=service.project_folders(db), trash_n=len(purge.trash_items(db)))
 
 
 @app.post("/projects")
@@ -320,9 +323,8 @@ def project_create(request: Request, key: str = Form(""), name: str = Form(""), 
 @app.get("/projects/{key}", response_class=HTMLResponse)
 def project_view(key: str, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
     f = service.project_folder(db, key) or _404()
-    added, deleted = request.query_params.get("added"), request.query_params.get("deleted")
-    return page(request, "project.html", f=f, added=int(added) if added and added.isdigit() else None,
-                deleted=int(deleted) if deleted and deleted.isdigit() else None)
+    added = request.query_params.get("added")
+    return page(request, "project.html", f=f, added=int(added) if added and added.isdigit() else None)
 
 
 def _back(request: Request, default: str) -> str:
@@ -361,20 +363,54 @@ def doc_view(did: int, request: Request, chunk: str = "", q: str = "", user: str
 
 @app.get("/docs/{did}/delete", response_class=HTMLResponse)
 def doc_delete_confirm(did: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
-    """지우기 전에 함께 지워질 것을 모두 보여 준다 (되돌릴 수 없으므로)"""
+    """지우기 전에 함께 지워질 것을 모두 보여 주고 방식(휴지통 / 즉시 영구 삭제)을 고르게 한다"""
     d = db.get(Document, did) or _404()
-    return page(request, "delete_doc.html", doc=d, plan=purge.doc_plan(db, d))
+    return page(request, "delete_doc.html", doc=d, plan=purge.doc_plan(db, d), days=purge.TRASH_DAYS)
 
 
 @app.post("/docs/{did}/delete")
-def doc_delete(did: int, request: Request, confirm: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+def doc_delete(did: int, request: Request, mode: str = Form(""), confirm_name: str = Form(""),
+               user: str = Depends(current_user), db: Session = Depends(get_db)):
     d = db.get(Document, did) or _404()
-    if confirm != "yes":
-        raise HTTPException(400)
+    plan = purge.doc_plan(db, d)
+    try:
+        purge.check_confirm(plan, mode, d.filename, confirm_name)
+    except purge.DeleteError as e:
+        return page(request, "delete_doc.html", status_code=400, doc=d, plan=plan, days=purge.TRASH_DAYS,
+                    error=str(e), mode=mode)
     folder = d.project or service.UNASSIGNED
-    plan = purge.delete_document(db, d, who(request, user))
+    _, tr = purge.delete_document(db, d, who(request, user), mode)
     dest = f"/projects/{_quote(folder)}" if service.project_folder(db, folder) else "/docs"
-    return RedirectResponse(f"{dest}?deleted={len(plan.tasks)}", status_code=303)
+    return RedirectResponse(f"{dest}?trashed={tr.id}" if tr else f"{dest}?purged=1", status_code=303)
+
+
+# ── 휴지통 ──
+@app.get("/trash", response_class=HTMLResponse)
+def trash_list(request: Request, error: str = "", user: str = Depends(current_user), db: Session = Depends(get_db)):
+    return page(request, "trash.html", items=purge.trash_items(db), days=purge.TRASH_DAYS, now=datetime.now(),
+                error=error)
+
+
+@app.post("/trash/{tid}/restore")
+def trash_restore(tid: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    tr = db.get(Trash, tid)
+    if tr is None:                           # 이미 복구했거나 기간이 지나 영구 삭제됨
+        return RedirectResponse("/trash?error=gone", status_code=303)
+    try:
+        label = purge.restore(db, tr, who(request, user))
+    except purge.DeleteError as e:
+        db.rollback()
+        return page(request, "trash.html", status_code=409, items=purge.trash_items(db), days=purge.TRASH_DAYS,
+                    now=datetime.now(), error=str(e))
+    return RedirectResponse(f"/trash?restored={_quote(label)}", status_code=303)
+
+
+@app.post("/trash/{tid}/purge")
+def trash_purge(tid: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    tr = db.get(Trash, tid)
+    if tr is not None:
+        purge.purge_now(db, tr, who(request, user))
+    return RedirectResponse("/trash?purged=1", status_code=303)
 
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
@@ -437,8 +473,8 @@ def task_edit(request: Request, tid: int, title: str = Form(""), department: str
 def task_delete(request: Request, tid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
     t = db.get(TaskRow, tid) or _404()
     dept = t.department
-    purge.delete_task(db, t, who(request, user))
-    return RedirectResponse(f"/depts/{_quote(dept)}", status_code=303)
+    _, tr = purge.delete_task(db, t, who(request, user), "trash")
+    return RedirectResponse(f"/depts/{_quote(dept)}?trashed={tr.id}", status_code=303)
 
 
 @app.post("/tasks/{tid}/checklist")

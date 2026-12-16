@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}자료 · KGB_Agent{% endblock %}
 {% block body %}
-<h1 class="h1">자료 <span class="muted small">{{ docs | length }}개</span></h1>
+<h1 class="h1">자료 <span class="muted small">{{ docs | length }}개</span> <a class="small trash-link" href="/trash" data-testid="trash-link">휴지통{% if trash_n %} {{ trash_n }}{% endif %}</a></h1>
 
 <form method="post" action="/upload" enctype="multipart/form-data" class="card upload-inline" data-busy="에이전트가 읽는 중…" data-testid="docs-upload">
   <input type="file" name="file" required accept="{{ ACCEPT }}" aria-label="올릴 파일">
@@ -9,7 +9,6 @@
   <span class="muted small">회의록을 올리면 업무 지시·결정에서 할 일과 기한을 뽑아 보드에 제안합니다(승인해야 들어감).</span>
 </form>
 
-{% if deleted is not none %}<p class="small" data-testid="deleted-notice">자료를 영구히 지웠습니다{% if deleted %} — 그 자료에서 나온 업무 {{ deleted }}건도 함께 지웠습니다{% endif %}.</p>{% endif %}
 <section data-testid="project-folders">
   <h2 class="h2">사업별 폴더 <span class="muted small">기획안·예산서·집행 매뉴얼·홍보자료·회의록·정산서를 사업마다 모아 봅니다</span></h2>
   {% if folders %}
