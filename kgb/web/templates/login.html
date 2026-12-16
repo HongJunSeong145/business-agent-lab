@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}로그인 · KGB_Agent{% endblock %}
+{% block bodyclass %}login-page{% endblock %}
 {% block body %}
 <div class="login card">
   <img class="app-icon" src="/static/icon-192.png" alt="">
@@ -12,4 +13,5 @@
     <button class="btn primary" data-testid="login">로그인</button>
   </form>
 </div>
+<p class="login-foot">고려대학교 세종캠퍼스 글로벌비즈니스대학 학생회</p>
 {% endblock %}
