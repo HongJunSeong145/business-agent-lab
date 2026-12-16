@@ -166,6 +166,20 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 
+class TaskChange(Base):
+    """업무의 기한·담당·국서 변경 이력 (전 값 → 새 값). 화면에서 '이 값으로 되돌리기'에 쓴다"""
+    __tablename__ = "kgb2_task_changes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int] = mapped_column(Integer, index=True)
+    field: Mapped[str] = mapped_column(String(16))                  # due | assignee | department
+    old: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    new: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actor: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    via: Mapped[str] = mapped_column(String(16))                    # edit | agent | revert | delete | restore
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
 class Trash(Base):
     """휴지통: 지운 자료·업무를 '그 행들의 사본 + 바뀐 값 기록'으로 보관한다. 본 표에서는 지우므로 다른 화면·검색은 손대지 않아도 된다.
     purge_after 가 지나면 자동으로 영구 삭제. 복구하면 같은 id 로 다시 넣는다"""

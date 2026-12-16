@@ -52,6 +52,24 @@
   <p class="muted small">에이전트 답의 항목을 ‘체크리스트에 추가’하면 근거(원문 위치)와 함께 들어옵니다.</p>
 </section>
 
+<section id="history">
+  <h2 class="h2">변경 이력 <span class="muted small">기한·담당·국서가 바뀐 기록 — 되돌리기도 이력에 남습니다</span></h2>
+  {% if changes %}
+  <ul class="list history" data-testid="history">
+    {% for c in changes %}
+    <li data-testid="history-item">
+      <span class="grow"><b>{{ TRACKED[c.field] }}</b> <span class="hist-val hist-old">{{ c.old or '없음' }}</span> → <b class="hist-val">{{ c.new or '없음' }}</b>
+        <span class="muted small">· {{ VIA_KO.get(c.via, c.via) }}{% if c.actor %} · {{ c.actor }}{% endif %} · {{ c.created_at.strftime('%m/%d %H:%M') }}</span></span>
+      {% if (t[c.field] or None) != (c.old or None) %}
+      <form method="post" action="/tasks/{{ t.id }}/changes/{{ c.id }}/revert" class="inline">
+        <button class="btn small" data-testid="history-revert" title="{{ TRACKED[c.field] }}을(를) ‘{{ c.old or '없음' }}’(으)로 바꿉니다">‘{{ c.old or '없음' }}’(으)로 되돌리기</button></form>
+      {% else %}<span class="muted small">지금 값</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="muted small" data-testid="history-empty">아직 바뀐 적이 없습니다.</p>{% endif %}
+</section>
+
 <section id="thread">
   <h2 class="h2">스레드 <span class="muted small">진행 메모와 에이전트 답 — 모든 국서가 봅니다</span></h2>
   <ol class="thread" data-testid="thread">

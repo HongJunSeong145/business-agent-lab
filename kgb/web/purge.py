@@ -26,13 +26,13 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .collab import log
-from .db import Activity, AgentRun, AgentStep, ChecklistItem, Document, Feedback, Proposal, TaskRow, Trash
+from .collab import log, record_change
+from .db import Activity, AgentRun, AgentStep, ChecklistItem, Document, Feedback, Proposal, TaskChange, TaskRow, Trash
 
 TRASH_DAYS = int(os.environ.get("KGB_TRASH_DAYS", "30"))
 # 이만큼 지워지면 휴지통으로 옮길 때도 이름을 직접 입력한다. 기계가 만든 대기 제안은 세지 않고 사람이 만들거나 승인한 것을 센다
 LARGE_TASKS, LARGE_RUNS, LARGE_ITEMS = 3, 3, 5
-MODELS = [Document, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistItem, Activity]   # 복구할 때 넣는 순서
+MODELS = [Document, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistItem, Activity, TaskChange]   # 복구할 때 넣는 순서
 BY_TABLE = {m.__tablename__: m for m in MODELS}
 
 
@@ -57,6 +57,9 @@ class Plan:
     masked_props: list[Proposal] = field(default_factory=list)  # 이미 결정된 제안 — 근거만 가림
     masked_checks: list[ChecklistItem] = field(default_factory=list)
     masked_activity: list[Activity] = field(default_factory=list)
+    history: list[TaskChange] = field(default_factory=list)     # 지우는 업무의 변경 이력 (함께 휴지통으로)
+    unknown_due: list[tuple[TaskRow, str | None]] = field(default_factory=list)   # 원래 기한을 몰라 되돌릴 수 없는 업무
+    kept_due: list[tuple[TaskRow, str | None, str | None]] = field(default_factory=list)  # 그 뒤 사람이 바꿔 그대로 두는 업무
 
     @property
     def pending(self) -> int:
@@ -108,6 +111,16 @@ def _cites(ev: dict, name: str) -> bool:
     return isinstance(ev, dict) and (ev.get("file") == name or _from_doc(ev.get("chunk_id"), name))
 
 
+_UNKNOWN = object()
+
+
+def _prev_from_history(db: Session, task_id: int, pid: int):
+    """승인 때 이전 기한을 저장하기 전의 제안이면 변경 이력에서 찾는다. 이력에도 없으면 모름"""
+    c = db.scalar(select(TaskChange).where(TaskChange.task_id == task_id, TaskChange.field == "due",
+                                           TaskChange.note == f"제안 #{pid}"))
+    return c.old if c else _UNKNOWN
+
+
 def doc_plan(db: Session, doc: Document) -> Plan:
     name = doc.filename
     hit = _mentions(name)
@@ -128,8 +141,16 @@ def doc_plan(db: Session, doc: Document) -> Plan:
             (plan.stale if p.status == "pending" else plan.masked_props).append(p)
             # 이 자료 때문에 승인된 기한 변경 → 지금도 그 기한이면 원래 기한으로
             t = db.get(TaskRow, _task_ref(p)) if d.get("op") == "update" and p.status == "approved" else None
-            if t and t.id not in task_ids and "prev_due" in d and t.due == d.get("due"):
-                plan.reverts.append((t, t.due, d["prev_due"]))
+            if t is None or t.id in task_ids:
+                continue
+            if t.due != d.get("due"):
+                plan.kept_due.append((t, d.get("due"), t.due))
+                continue
+            prev = d["prev_due"] if "prev_due" in d else _prev_from_history(db, t.id, p.id)
+            if prev is _UNKNOWN:
+                plan.unknown_due.append((t, t.due))
+            else:
+                plan.reverts.append((t, t.due, prev))
     for c in db.scalars(select(ChecklistItem)):
         if c.task_id in task_ids:
             plan.checks.append(c)
@@ -141,6 +162,8 @@ def doc_plan(db: Session, doc: Document) -> Plan:
             plan.activity.append(a)
         elif a.kind != "comment" and hit(a.text):
             (plan.masked_activity if a.run_id in masked_ids else plan.activity).append(a)
+    if task_ids:
+        plan.history = list(db.scalars(select(TaskChange).where(TaskChange.task_id.in_(task_ids))))
     return plan
 
 
@@ -221,6 +244,7 @@ def task_plan(db: Session, t: TaskRow) -> Plan:
     plan.checks = list(db.scalars(select(ChecklistItem).where(ChecklistItem.task_id == t.id)))
     plan.activity = list(db.scalars(select(Activity).where(Activity.task_id == t.id)))
     plan.proposals = [p for p in db.scalars(select(Proposal).where(Proposal.status == "pending")) if _task_ref(p) == t.id]
+    plan.history = list(db.scalars(select(TaskChange).where(TaskChange.task_id == t.id)))
     return plan
 
 
@@ -257,9 +281,9 @@ def _remove(db: Session, plan: Plan, extra: list | None = None) -> list[dict]:
     runs = plan.runs
     feedback = list(db.scalars(select(Feedback).where(Feedback.run_id.in_([r.id for r in runs])))) if runs else []
     steps = [s for r in runs for s in r.steps]
-    rows = [*(extra or []), *plan.tasks, *runs, *steps, *plan.proposals, *feedback, *plan.checks, *plan.activity]
+    rows = [*(extra or []), *plan.tasks, *runs, *steps, *plan.proposals, *feedback, *plan.checks, *plan.activity, *plan.history]
     snaps = [_snap(x) for x in rows]
-    for group in (plan.proposals + feedback + plan.checks + plan.activity, runs, plan.tasks, extra or []):   # 단계는 실행과 함께(cascade)
+    for group in (plan.proposals + feedback + plan.checks + plan.activity + plan.history, runs, plan.tasks, extra or []):   # 단계는 실행과 함께(cascade)
         for x in group:
             db.delete(x)
         db.flush()
@@ -288,8 +312,9 @@ def delete_document(db: Session, doc: Document, who: str, mode: str = "trash") -
     plan = doc_plan(db, doc)
     name, content = doc.filename, doc.content
     patches = _Patches()
-    for t, _, old in plan.reverts:
+    for t, cur, old in plan.reverts:
         patches.set(t, due=old)
+        record_change(db, t, "due", cur, old, who, "delete")
     _mask(plan, name, patches)
     db.flush()
     snaps = _remove(db, plan, extra=[doc])
@@ -359,6 +384,8 @@ def restore(db: Session, tr: Trash, who: str) -> str:
             continue
         for k, before in p["before"].items():
             if _enc(getattr(obj, k)) == p["after"][k]:      # 그 뒤 사람이 바꾸지 않은 칸만
+                if isinstance(obj, TaskRow):
+                    record_change(db, obj, k, getattr(obj, k), _dec(before), who, "restore")
                 setattr(obj, k, _dec(before))
     label = tr.label
     log(db, who, "edit", f"휴지통에서 복구함: {label}")

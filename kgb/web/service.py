@@ -290,6 +290,7 @@ def decide_proposal(db: Session, pid: int, approve: bool, user: str | None, who:
             t = db.get(TaskRow, task_id)
             if t:
                 p.payload = {**d, "prev_due": t.due}      # 근거 자료를 지우면 이 기한으로 되돌린다
+                collab.record_change(db, t, "due", t.due, d["due"] or t.due, who or user, "agent", f"제안 #{p.id}")
                 t.due = d["due"] or t.due
     what = f"새 업무 '{d['title']}'" if d["op"] == "add" else f"'{d['title']}' 기한 → {d.get('due')}"
     log(db, who or user or "", "decide", f"에이전트 제안 {'승인' if approve else '거절'}: {what}",

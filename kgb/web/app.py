@@ -41,7 +41,7 @@ from . import purge
 from . import contacts as contacts_svc
 from . import service
 from .auth import COOKIE, MAX_AGE, make_cookie, read_cookie, verify_password
-from .db import AgentRun, ChecklistItem, Document, Feedback, Proposal, SessionLocal, TaskRow, Trash, User, init_db
+from .db import AgentRun, ChecklistItem, Document, Feedback, Proposal, SessionLocal, TaskChange, TaskRow, Trash, User, init_db
 
 HERE = Path(__file__).resolve().parent
 TYPE_KO = service.DOC_TYPES
@@ -547,7 +547,17 @@ def task_view(tid: int, request: Request, user: str = Depends(current_user), db:
             ev += [e for it in x["run"].final.get("items", []) for e in it["evidence"]] + x["run"].final.get("related", [])
     ev += [c.evidence for c in d["checklist"] if c.evidence]
     links = _doc_links(db, {"items": [{"evidence": ev}]})
-    return page(request, "task.html", d=d, links=links)
+    return page(request, "task.html", d=d, links=links, changes=collab.task_changes(db, tid),
+                TRACKED=collab.TRACKED, VIA_KO=collab.VIA_KO)
+
+
+@app.post("/tasks/{tid}/changes/{cid}/revert")
+def task_change_revert(tid: int, cid: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    """변경 이력의 '전 값'으로 되돌린다 (되돌린 것도 이력에 남음)"""
+    t = db.get(TaskRow, tid) or _404()
+    c = db.get(TaskChange, cid) or _404()
+    collab.revert_change(db, t, c, who(request, user))
+    return RedirectResponse(f"/tasks/{tid}#history", status_code=303)
 
 
 @app.post("/tasks/{tid}/help")

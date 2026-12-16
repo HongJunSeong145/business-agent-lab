@@ -939,3 +939,127 @@ def test_personal_data_delete_masks_other_records_permanently(client):
     assert RULE not in text and RULE_QUOTE not in text
     with _db() as db:
         assert db.scalar(select(Trash)) is None                                  # 원래 인용이 어디에도 남지 않음
+
+
+# ── 삭제 개선 3: 변경 이력과 되돌리기 ─────────────────────────────────────────
+def _changes(tid):
+    from sqlalchemy import select
+    from kgb.web.db import TaskChange
+    with _db() as db:
+        return [(c.field, c.old, c.new, c.via) for c in db.scalars(select(TaskChange).where(TaskChange.task_id == tid).order_by(TaskChange.id))]
+
+
+def _edit(client, tid, **kw):
+    from kgb.web.db import TaskRow
+    with _db() as db:
+        t = db.get(TaskRow, tid)
+        form = {"title": t.title, "department": t.department, "project": t.project or "", "due": t.due or "", "assignee": t.assignee or ""}
+    form.update(kw)
+    return client.post(f"/tasks/{tid}/edit", data=form, follow_redirects=False)
+
+
+def test_due_owner_and_department_changes_are_kept_and_can_be_reverted(client):
+    from sqlalchemy import select
+    from kgb.web.db import TaskChange, TaskRow
+    login(client)
+    tid = _task_id("음향 리허설")
+    with _db() as db:
+        t = db.get(TaskRow, tid)
+        due0, dept0 = t.due, t.department
+    _edit(client, tid, due="2026-11-25", assignee="김하늘", department="집행국")
+    _edit(client, tid, title="음향 리허설 (본무대)")                        # 이름만 바꾸면 이력 없음
+    assert sorted(_changes(tid)) == sorted([("due", due0, "2026-11-25", "edit"), ("assignee", None, "김하늘", "edit"),
+                                            ("department", dept0, "집행국", "edit")])
+    page = client.get(f"/tasks/{tid}").text
+    assert page.count('data-testid="history-item"') == 3 and page.count('data-testid="history-revert"') == 3
+    with _db() as db:
+        cid = db.scalar(select(TaskChange.id).where(TaskChange.task_id == tid, TaskChange.field == "due"))
+    r = client.post(f"/tasks/{tid}/changes/{cid}/revert", follow_redirects=False)
+    assert r.headers["location"] == f"/tasks/{tid}#history"
+    with _db() as db:
+        assert db.get(TaskRow, tid).due == due0
+    assert _changes(tid)[-1] == ("due", "2026-11-25", due0, "revert")            # 되돌린 것도 이력에
+    page = client.get(f"/tasks/{tid}").text
+    assert page.count('data-testid="history-revert"') == 3                         # 되돌린 줄은 '지금 값', 새 줄에 단추
+    with _db() as db:                                                              # 없는 국서로는 되돌리지 않음
+        bad = TaskChange(task_id=tid, field="department", old="없는국", new="집행국", via="edit")
+        db.add(bad); db.commit(); bad_id = bad.id
+    assert client.post(f"/tasks/{tid}/changes/{bad_id}/revert").status_code == 400
+    with _db() as db:
+        assert db.get(TaskRow, tid).department == "집행국"
+    other = _task_id("푸드트럭·부스 배치도 확정")
+    assert client.post(f"/tasks/{other}/changes/{cid}/revert").status_code == 400   # 다른 업무의 이력은 안 됨
+
+
+def _approve_due_change(client):
+    from sqlalchemy import select
+    from kgb.web.db import Proposal
+    tid = _task_id("푸드트럭·부스 배치도 확정")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    with _db() as db:
+        p = next(p for p in db.scalars(select(Proposal).where(Proposal.status == "pending"))
+                 if p.payload["op"] == "update" and p.payload["task_id"] == f"T{tid}")
+        pid, src = p.id, p.payload["source_chunk_id"].rsplit("#", 1)[0]
+    client.post(f"/proposals/{pid}/approve")
+    return tid, pid, src
+
+
+def test_agent_changes_and_delete_reverts_show_in_the_history(client):
+    from sqlalchemy import select
+    from kgb.web.db import TaskChange, TaskRow, Trash
+    login(client)
+    with _db() as db:
+        due0 = db.get(TaskRow, _task_id("푸드트럭·부스 배치도 확정")).due
+    tid, pid, src = _approve_due_change(client)
+    with _db() as db:
+        new = db.get(TaskRow, tid).due
+        assert db.scalar(select(TaskChange.note).where(TaskChange.task_id == tid)) == f"제안 #{pid}"
+    client.post(f"/docs/{_doc_id(src)}/delete", data={"mode": "trash", "confirm_name": src})
+    with _db() as db:
+        trash_id = db.scalar(select(Trash.id))
+    client.post(f"/trash/{trash_id}/restore")
+    assert _changes(tid) == [("due", due0, new, "agent"), ("due", new, due0, "delete"), ("due", due0, new, "restore")]
+
+
+def test_confirm_screen_lists_tasks_whose_original_due_is_unknown_or_was_changed_by_hand(client):
+    from sqlalchemy import delete, select
+    from kgb.web.db import Proposal, TaskChange, TaskRow
+    login(client)
+    tid, pid, src = _approve_due_change(client)
+    with _db() as db:                                     # 이 기능 전에 승인된 제안처럼: 이전 기한 기록이 없음
+        p = db.get(Proposal, pid)
+        p.payload = {k: v for k, v in p.payload.items() if k != "prev_due"}
+        db.execute(delete(TaskChange).where(TaskChange.task_id == tid))
+        db.commit()
+        due = db.get(TaskRow, tid).due
+    page = client.get(f"/docs/{_doc_id(src)}/delete").text
+    assert 'data-testid="plan-unknown"' in page and 'data-testid="plan-reverts"' not in page
+    client.post(f"/docs/{_doc_id(src)}/delete", data={"mode": "trash", "confirm_name": src})
+    with _db() as db:
+        assert db.get(TaskRow, tid).due == due                                   # 모르면 건드리지 않음
+
+
+def test_due_changed_by_hand_after_the_proposal_is_left_alone(client):
+    from kgb.web.db import TaskRow
+    login(client)
+    tid, pid, src = _approve_due_change(client)
+    _edit(client, tid, due="2026-11-19")
+    page = client.get(f"/docs/{_doc_id(src)}/delete").text
+    assert 'data-testid="plan-kept"' in page and 'data-testid="plan-reverts"' not in page
+    client.post(f"/docs/{_doc_id(src)}/delete", data={"mode": "trash", "confirm_name": src})
+    with _db() as db:
+        assert db.get(TaskRow, tid).due == "2026-11-19"
+
+
+def test_task_history_goes_to_the_trash_with_the_task(client):
+    from sqlalchemy import select
+    from kgb.web.db import TaskChange
+    login(client)
+    tid = _task_id("음향 리허설")
+    _edit(client, tid, due="2026-11-25")
+    r = client.post(f"/tasks/{tid}/delete", follow_redirects=False)
+    with _db() as db:
+        assert not db.scalars(select(TaskChange).where(TaskChange.task_id == tid)).all()
+    client.post(f"/trash/{re.search(r'trashed=(\d+)', r.headers['location']).group(1)}/restore")
+    assert _changes(tid)[0][:3] == ("due", _changes(tid)[0][1], "2026-11-25")
+    assert 'data-testid="history-item"' in client.get(f"/tasks/{tid}").text

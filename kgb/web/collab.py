@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from kgb.groups import COMMON
 
-from .db import Activity, AgentRun, ChecklistItem, Project, Proposal, TaskRow
+from .db import Activity, AgentRun, ChecklistItem, Project, Proposal, TaskChange, TaskRow
 
 DEPTS = ["기획국", "재정국", "사무국", "홍보국", "집행국"]
 OTHER_TEAMS = ["회장단"]          # 국서는 아니지만 업무를 맡는 곳
@@ -101,12 +101,51 @@ def create_task(db: Session, form: dict, who: str) -> TaskRow:
     return t
 
 
+TRACKED = {"due": "기한", "assignee": "담당", "department": "국서"}
+VIA_KO = {"edit": "직접 수정", "agent": "에이전트 제안 승인", "revert": "이력에서 되돌림", "delete": "근거 자료 삭제로 되돌림",
+          "restore": "휴지통에서 복구"}
+
+
+def record_change(db: Session, t: TaskRow, field: str, old, new, who: str | None, via: str, note: str | None = None) -> None:
+    """기한·담당·국서가 바뀔 때마다 전 값 → 새 값을 남긴다 (값을 바꾸는 쪽에서 부른다)"""
+    if field in TRACKED and (old or None) != (new or None):
+        db.add(TaskChange(task_id=t.id, field=field, old=old or None, new=new or None, actor=who, via=via, note=note))
+
+
+def task_changes(db: Session, task_id: int) -> list[TaskChange]:
+    return list(db.scalars(select(TaskChange).where(TaskChange.task_id == task_id)
+                           .order_by(TaskChange.created_at.desc(), TaskChange.id.desc())))
+
+
+def revert_change(db: Session, t: TaskRow, c: TaskChange, who: str) -> None:
+    """이력의 '전 값'으로 되돌린다. 국서는 있는 국서인지, 기한은 날짜인지 다시 확인"""
+    if c.task_id != t.id or c.field not in TRACKED:
+        raise FormError("이 업무의 이력이 아닙니다.")
+    value = c.old
+    if c.field == "department" and value not in TEAMS:
+        raise FormError("없는 국서입니다.")
+    if c.field == "due" and value:
+        try:
+            date.fromisoformat(value)
+        except ValueError:
+            raise FormError("기한 형식이 올바르지 않습니다.") from None
+    cur = getattr(t, c.field)
+    if (cur or None) == (value or None):
+        return
+    setattr(t, c.field, value)
+    t.updated_at = datetime.now()
+    record_change(db, t, c.field, cur, value, who, "revert", f"{c.created_at:%m/%d %H:%M} 변경 이전 값으로")
+    log(db, who, "edit", f"{TRACKED[c.field]} {cur or '없음'} → {value or '없음'} (이력에서 되돌림)", t.department, t.id)
+    db.commit()
+
+
 def edit_task(db: Session, t: TaskRow, form: dict, who: str) -> TaskRow:
     v = _clean_task(form, db)
     names = {"title": "이름", "department": "국서", "project": "사업", "due": "기한", "assignee": "담당"}
     changes = [f"{names[k]} {getattr(t, k) or '없음'} → {x or '없음'}" for k, x in v.items() if (getattr(t, k) or None) != x]
     if changes:
         for k, x in v.items():
+            record_change(db, t, k, getattr(t, k), x, who, "edit")
             setattr(t, k, x)
         t.updated_at = datetime.now()
         log(db, who, "edit", "; ".join(changes), t.department, t.id)

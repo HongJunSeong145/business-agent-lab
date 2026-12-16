@@ -25,6 +25,11 @@
     {% if plan.masked_checks %}<li data-testid="plan-checks"><strong>다른 업무의 체크리스트 중 이 자료가 근거인 항목 {{ plan.masked_checks | length }}개</strong> — 항목은 남고 근거만 가림</li>{% endif %}
     {% if plan.reverts %}<li data-testid="plan-reverts"><strong>원래 기한으로 되돌릴 업무 {{ plan.reverts | length }}건</strong>
       <ul class="sub">{% for t, cur, old in plan.reverts %}<li>{{ t.title }} <span class="muted small">{{ cur }} → {{ old or '기한 없음' }}</span></li>{% endfor %}</ul></li>{% endif %}
+    {% if plan.unknown_due %}<li data-testid="plan-unknown"><strong class="warn">원래 기한을 알 수 없어 되돌리지 못하는 업무 {{ plan.unknown_due | length }}건</strong>
+      — 이 기능이 생기기 전에 승인된 기한 변경입니다. 지운 뒤 업무 화면에서 기한을 직접 확인하세요.
+      <ul class="sub">{% for t, cur in plan.unknown_due %}<li><a href="/tasks/{{ t.id }}">{{ t.title }}</a> <span class="muted small">지금 {{ cur or '기한 없음' }}</span></li>{% endfor %}</ul></li>{% endif %}
+    {% if plan.kept_due %}<li data-testid="plan-kept"><strong>그 뒤 직접 바꾼 기한이라 그대로 두는 업무 {{ plan.kept_due | length }}건</strong>
+      <ul class="sub">{% for t, proposed, cur in plan.kept_due %}<li>{{ t.title }} <span class="muted small">제안 {{ proposed }} → 지금 {{ cur or '기한 없음' }}</span></li>{% endfor %}</ul></li>{% endif %}
   </ul>
   <p class="muted small">직접 만든 업무와 다른 자료에서 나온 업무는 남습니다. 휴지통에서 복구하면 가린 인용도 원래대로 돌아옵니다.</p>
 
