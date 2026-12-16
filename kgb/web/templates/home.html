@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "macros.html" import task_row, proposal_row, activity, bar, evidence_card, trigger_label, final_badge %}
+{% from "_month.html" import month_cal %}
 {% macro contact_fields(c=None, cat=None) -%}
 <div class="cform">
   <label>구분<select name="category" required>{% for k in CONTACT_CATEGORIES %}<option {{ 'selected' if (c and c.category == k) or (not c and cat == k) }}>{{ k }}</option>{% endfor %}</select></label>
@@ -32,6 +33,7 @@
     {% if me and me.dept %}<span class="seg small">
       <a class="{{ 'on' if scope_dept }}" href="/">내 국서</a><a class="{{ 'on' if not scope_dept }}" href="/?scope=all">전체</a></span>{% endif %}
   </h2>
+  {{ month_cal(cal, '/', cal_extra) }}
   <div data-testid="week-tasks">
   {% for key, name, rows in today.groups %}
     <h3 class="h3 grp g-{{ key }}">{{ name }} <span class="muted small">{{ rows | length }}</span></h3>

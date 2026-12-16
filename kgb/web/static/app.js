@@ -37,6 +37,28 @@ document.querySelectorAll("form[data-busy]").forEach((f) => {
   });
 });
 
+// 홈 달력: 날짜 칸을 누르면(또는 Enter) 그날 할 일 목록을 아래에 보여 준다 — 폰에서는 칸이 작아 점만 보이므로
+function pickDay(td) {
+  const wrap = td.closest(".ncal-wrap");
+  wrap.querySelectorAll(".ncal td.sel").forEach((x) => x.classList.remove("sel"));
+  td.classList.add("sel");
+  let shown = false;
+  wrap.querySelectorAll(".ncal-day").forEach((d) => {
+    const on = d.dataset.date === td.dataset.date;
+    d.hidden = !on; shown = shown || on;
+  });
+  const empty = wrap.querySelector(".ncal-day.empty");
+  if (empty) empty.hidden = shown;
+}
+document.addEventListener("click", (ev) => {
+  const td = ev.target.closest(".ncal td[data-date]");
+  if (td && !ev.target.closest("a")) pickDay(td);
+});
+document.addEventListener("keydown", (ev) => {
+  const td = ev.target.closest && ev.target.closest(".ncal td[data-date]");
+  if (td && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); pickDay(td); }
+});
+
 const hl = document.getElementById("hl");
 if (hl) hl.scrollIntoView({ block: "center" });
 

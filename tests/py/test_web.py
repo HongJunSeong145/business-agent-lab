@@ -245,7 +245,9 @@ def test_people_create_tasks_and_every_change_is_shared_as_news(client):
     login(client)
     client.post("/me", data={"name": "가상국원", "dept": "홍보국"})
     home = client.get("/").text
-    assert "가상국원 · 홍보국" in home and "축제 포스터" not in home     # 내 국서(홍보국)의 끝나지 않은 일만 → 홍보국은 모두 완료
+    todo = home.split('data-testid="home-calendar"')[0] + home.split('data-testid="week-tasks"')[1].split('data-testid="dept-status"')[0]
+    assert "가상국원 · 홍보국" in home and "축제 포스터" not in todo     # 할 일 목록엔 끝나지 않은 일만 → 홍보국은 모두 완료
+    assert 'k-task done' in home and "축제 포스터" in home              # 달력에는 끝난 일도 그 날짜에 흐리게 남는다
     assert "음향 리허설" in client.get("/?scope=all").text
     r = client.post("/tasks", data={"title": "간식 나눔 카드뉴스 초안", "department": "홍보국", "project": "간식나눔",
                                     "due": "2026-11-20", "assignee": "가상국원"}, follow_redirects=False)
@@ -522,3 +524,23 @@ def test_reset_once_clears_demo_data_only_once_and_keeps_contacts(client):
     seed.main(["--user", "tester", "--reset-once", "t1"])          # 재시작: 같은 표시면 지우지 않음
     with _db() as db:
         assert db.scalar(select(func.count(Document.id))) == 1
+
+
+def test_home_calendar_shows_work_on_its_due_date_and_months_move(client):
+    """홈 첫 화면 = 이 달 달력. 기한이 있는 일은 그 날짜 칸에, 승인 전 제안은 점선(k-proposal), 지난 기한은 overdue"""
+    login(client)
+    client.post("/tasks", data={"title": "달력 확인용 업무", "department": "사무국", "project": "간식나눔", "due": "2026-11-27"})
+    home = client.get("/?scope=all").text
+    cal = home.split('data-testid="home-calendar"')[1].split("</section>")[0]
+    cell = cal.split('data-date="2026-11-27"')[1].split("</td>")[0]
+    assert "달력 확인용 업무" in cell and "dept-사무국" in cell
+    assert "2026년 11월" in cal and "today" in cal.split('data-date="2026-11-18"')[0].rsplit("<td", 1)[1]   # 오늘 칸 표시
+    nxt = client.get("/?m=2026-12&scope=all").text
+    assert "2026년 12월" in nxt and "달력 확인용 업무" not in nxt.split('data-testid="home-calendar"')[1].split("</section>")[0]
+    assert 'href="/?m=2026-11&amp;scope=all"' in nxt                       # 이전 달로 돌아가도 '모두 보기' 가 유지
+
+
+def test_home_calendar_is_empty_until_minutes_bring_dates(empty):
+    login(empty)
+    home = empty.get("/").text
+    assert 'data-testid="home-calendar"' in home and 'data-testid="hc-empty"' in home and 'data-testid="hc-item"' not in home

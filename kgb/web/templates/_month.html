@@ -1,0 +1,61 @@
+{#- 노션 달력 보기처럼: 한 달 칸에 할 일 카드(국서 색), 오늘 표시, 승인 전 제안은 점선.
+    폰: 칸에는 점만, 날짜를 누르면 아래에 그날 할 일 목록 (화면 이동 없음) -#}
+{% macro month_cal(c, base, extra='') -%}
+{% set wd = ['월','화','수','목','금','토','일'] %}
+<section class="ncal-wrap card" data-testid="home-calendar">
+  <div class="ncal-head">
+    <h2 class="ncal-title">{{ c.first.year }}년 {{ c.first.month }}월</h2>
+    <div class="ncal-nav">
+      <a class="btn small" href="{{ base }}?m={{ c.prev.strftime('%Y-%m') }}{{ extra }}" aria-label="이전 달" data-testid="hc-prev">‹</a>
+      <a class="btn small" href="{{ base }}{{ '?' ~ extra[1:] if extra }}" data-testid="hc-today">오늘</a>
+      <a class="btn small" href="{{ base }}?m={{ c.next.strftime('%Y-%m') }}{{ extra }}" aria-label="다음 달" data-testid="hc-next">›</a>
+    </div>
+  </div>
+  <table class="ncal">
+    <thead><tr>{% for w in wd %}<th class="{{ 'sat' if loop.index == 6 }}{{ 'sun' if loop.index == 7 }}">{{ w }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for wk in c.weeks %}<tr>
+      {% for d in wk %}
+      {% set its = c.by_day.get(d, []) if d else [] %}
+      <td class="{{ 'out' if not d }} {{ 'today' if d == c.today }} {{ 'sel' if d == c.today }}" {% if d %}data-date="{{ d.isoformat() }}" tabindex="0"{% endif %}>
+        {% if d %}
+        <div class="ncal-d"><span class="dn">{{ d.day }}</span></div>
+        <div class="ncal-items">
+          {% for i in its[:3] %}{{ chip(i) }}{% endfor %}
+          {% if its | length > 3 %}<a class="more" href="/calendar?m={{ c.first.strftime('%Y-%m') }}">+{{ its | length - 3 }}개</a>{% endif %}
+        </div>
+        {% if its %}<div class="dots">{% for i in its[:4] %}<i class="dot {{ dept_cls(i) }} k-{{ i.kind }} {{ i.state or '' }}"></i>{% endfor %}</div>{% endif %}
+        {% endif %}
+      </td>
+      {% endfor %}
+    </tr>{% endfor %}
+    </tbody>
+  </table>
+  {# 폰: 고른 날의 목록. 날짜마다 미리 그려 두고 하나만 보인다 #}
+  <div class="ncal-days" data-testid="hc-day">
+    {% for d, its in c.days %}
+    <div class="ncal-day" data-date="{{ d.isoformat() }}" {{ '' if d == c.today else 'hidden' }}>
+      <p class="h3">{{ d.month }}월 {{ d.day }}일 {{ wd[d.weekday()] }}요일</p>
+      <ul class="list">{% for i in its %}<li>{{ chip(i, True) }}</li>{% endfor %}</ul>
+    </div>
+    {% endfor %}
+    {% set this_month = c.today.year == c.first.year and c.today.month == c.first.month %}
+    <div class="ncal-day empty" data-date="" {{ 'hidden' if c.by_day.get(c.today) or not this_month }}>
+      <p class="muted small">이날은 기한이 있는 일이 없습니다.</p>
+    </div>
+  </div>
+  {% if not c.days %}<p class="muted small ncal-empty" data-testid="hc-empty">이 달에는 기한이 있는 일이 없습니다. 회의록을 올리면 업무 지시의 기한이 이 달력에 들어옵니다(승인 전에는 점선).</p>{% endif %}
+  <p class="ncal-legend muted small"><span class="chip-s dept-기획국"></span>기획 <span class="chip-s dept-재정국"></span>재정 <span class="chip-s dept-사무국"></span>사무 <span class="chip-s dept-홍보국"></span>홍보 <span class="chip-s dept-집행국"></span>집행 · <span class="chip-s k-proposal"></span>승인 전 제안 · <span class="chip-s overdue"></span>기한 지남</p>
+</section>
+{%- endmacro %}
+
+{% macro dept_cls(i) -%}{{ 'dept-' ~ i.dept if i.dept else 'dept-none' }}{%- endmacro %}
+
+{% macro chip(i, long=False) -%}
+<a class="nchip {{ dept_cls(i) }} k-{{ i.kind }} {{ i.state or '' }}" href="{{ i.href or '#' }}" data-testid="hc-item"
+   title="{% if i.kind == 'proposal' %}{{ i.label }}(승인 전) · {% endif %}{% if i.dept %}{{ i.dept }} · {% endif %}{{ i.title or i.project }}">
+  {%- if i.kind == 'event' %}행사 · {{ i.project }}
+  {%- elif i.kind == 'settle' %}정산 기한 · {{ i.project }}
+  {%- else %}{% if i.kind == 'proposal' %}<span class="tag">제안</span>{% endif %}{{ i.title }}{% if long and i.dept %} <span class="muted small">{{ i.dept }}</span>{% endif %}{% endif -%}
+</a>
+{%- endmacro %}

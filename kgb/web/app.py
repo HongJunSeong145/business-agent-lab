@@ -161,11 +161,13 @@ def logout():
 
 # ── 홈 ──
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request, cerr: str = "", scope: str = "", user: str = Depends(current_user), db: Session = Depends(get_db)):
+def home(request: Request, cerr: str = "", scope: str = "", m: str = "", user: str = Depends(current_user),
+         db: Session = Depends(get_db)):
     me = collab.read_me(request.cookies.get(collab.ME_COOKIE))
     dept = None if scope == "all" or not me else (me.get("dept") or None)
     t0 = service.today()
     return page(request, "home.html", d=service.home_data(db), contacts=contacts_svc.grouped(db),
+                cal=service.calendar_data(db, m or None, dept), cal_extra="&scope=all" if scope == "all" else "",
                 cerr=contacts_svc.MESSAGES.get(cerr, ""), today=collab.today_view(db, t0, dept), scope_dept=dept,
                 status=collab.dept_status(db, t0), feed=collab.feed(db, limit=12))
 
