@@ -97,6 +97,14 @@ class Workspace:
         self._retriever = None
         return a
 
+    def set_project(self, filename: str, project: str, reason: str) -> None:
+        """사업을 직접 정한다 (LLM 이 원문을 읽고 판단한 경우). 조각의 사업도 바꿔 검색 범위가 따라가게"""
+        for c in self.chunks:
+            if c.filename == filename:
+                c.project = project
+        self.files[filename].project, self.files[filename].assign_reason = project, reason
+        self._retriever = None
+
     # ── 조회 ──
     @property
     def retriever(self) -> GroupedRetriever:

@@ -31,6 +31,9 @@ class RunState:
     trigger: dict
     steps: list[dict] = field(default_factory=list)
     seen: dict[str, str] = field(default_factory=dict)          # 에이전트가 본 근거: 조각 id → 대표 인용
+    brain: str = "rule"                                           # 판단하는 쪽: rule(규칙 정책) | llm(Claude)
+    max_steps: int = 6
+    type_hint: dict | None = None                                 # LLM 이 본 자료 종류 판단 (사람이 화면에서 적용)
     sufficiency: Sufficiency | None = None
     findings: list[Finding] = field(default_factory=list)
     extracted: list[Task] = field(default_factory=list)
@@ -51,6 +54,10 @@ class RunState:
         task_only = (self.trigger.get("type") == "task" and not (self.trigger.get("text") or "").strip()
                      and (self.task_source or (self.sufficiency and self.sufficiency.best >= SUFFICIENT_MIN)))
         read_upload = self.trigger.get("type") == "upload" and self.trigger.get("file") in self.read   # 올라온 자료를 직접 읽음
+        if self.brain == "llm":
+            # Claude 가 뇌: 찾은 근거가 질문에 답하는지는 Claude 가 판단한다(낱말 겹침 판정은 참고로만 준다).
+            # 코드는 '근거를 하나라도 실제로 봤는가'와, 추천의 모든 인용이 그 원문에 그대로 있는가(guards)만 지킨다
+            return bool(self.seen or self.findings or self.proposals)
         return bool((self.sufficiency and self.sufficiency.ok) or self.findings or self.proposals or task_only or read_upload)
 
 
@@ -166,10 +173,24 @@ def task_title(line: str, dept: str) -> str:
     return s or strip_lead(line)
 
 
-def assign_group(ws: Workspace, state: RunState, filename: str) -> ToolResult:
+DOC_KINDS = ("minutes", "plan", "budget", "manual", "promo", "settlement", "report", "rule", "other")
+
+
+def assign_group(ws: Workspace, state: RunState, filename: str, project: str = "", doc_type: str = "") -> ToolResult:
+    """사업 배정. 코드가 사업 이름 겹침으로 먼저 제안하고, project 를 주면(LLM 이 원문을 읽고 판단) 그 사업으로 정한다.
+    doc_type 은 자료 종류 판단 — 바로 바꾸지 않고(종류가 바뀌면 조각이 다시 나뉘어 인용 위치가 달라짐) 화면에서 사람이 적용"""
     if filename not in ws.files:
         return ToolResult(f"'{filename}' 없음", {"error": f"파일 '{filename}'이 작업 공간에 없음", "files": list(ws.files)})
+    if project and project not in ws.projects and project != COMMON:
+        return ToolResult(f"없는 사업 '{project}'", {"error": f"사업 '{project}'은 없음", "projects": list(ws.projects) + [COMMON]})
+    if doc_type and doc_type not in DOC_KINDS:
+        return ToolResult(f"없는 종류 '{doc_type}'", {"error": f"종류는 {', '.join(DOC_KINDS)} 중 하나"})
     a = ws.assign_file(filename)
+    if project and project != a.project:
+        ws.set_project(filename, project, f"원문을 읽고 판단 (이름 겹침 제안은 {a.project})")
+        a = type(a)(project, a.score, ws.files[filename].assign_reason)
+    if doc_type and doc_type != ws.files[filename].doc_type:
+        state.type_hint = {"filename": filename, "doc_type": doc_type, "was": ws.files[filename].doc_type}
     parts = sorted({c.project for c in ws.file_chunks(filename) if c.project})
     data = {"filename": filename, "project": a.project, "reason": a.reason, "projects_in_file": parts}
     return ToolResult(f"'{filename}' → {a.project} ({a.reason})", data)
@@ -288,6 +309,9 @@ def recommend(ws: Workspace, state: RunState, items: list[dict], summary: list[d
     state.final = {"type": "recommend", "items": out, "proposals": state.proposals, "dropped_by_feedback": n}
     if summ:
         state.final["summary"] = summ
+    if state.brain == "llm" and state.sufficiency and not state.sufficiency.ok:
+        # 검색 점수(낱말 겹침)로는 근거가 약했는데 Claude 가 원문을 읽고 답이 있다고 판단함 → 화면에 밝혀 사람이 근거를 확인하게
+        state.final["judged"] = "검색 점수로는 근거가 약했지만, Claude 가 원문을 읽고 답이 있다고 판단했습니다. 아래 원문 근거를 확인하세요."
     return ToolResult(f"추천 {len(out)}건" + (f" (이전 피드백으로 뺀 항목 {n}개)" if n else ""), {"items": out, "dropped_by_feedback": n})
 
 
@@ -306,7 +330,7 @@ RUNNERS = {
     "read_document": lambda ws, st, a: read_document(ws, st, a["filename"]),
     "search_references": lambda ws, st, a: search_references(ws, st, a["query"], a.get("project", "")),
     "extract_tasks": lambda ws, st, a: extract_tasks(ws, st, a["filename"]),
-    "assign_group": lambda ws, st, a: assign_group(ws, st, a["filename"]),
+    "assign_group": lambda ws, st, a: assign_group(ws, st, a["filename"], a.get("project", ""), a.get("doc_type", "")),
     "check_consistency": lambda ws, st, a: check_consistency(ws, st, a["project"]),
     "update_task_board": lambda ws, st, a: update_task_board(ws, st, a["changes"]),
     "recommend": lambda ws, st, a: recommend(ws, st, a["items"], a.get("summary") or []),
@@ -329,10 +353,14 @@ _EVID = {"type": "array", "items": {"type": "object", "additionalProperties": Fa
 TOOL_DEFS = [
     _tool("read_document", "자료 한 건의 원문 전체를 조각 id 와 함께 읽는다(문서 날짜 기준 달력 포함). 회의록이 올라오면 먼저 읽고, "
           "양식이 없어도(발언·서술·글머리) 결정된 할 일·미정 사항을 직접 판단한다.", {"filename": {"type": "string"}}),
-    _tool("search_references", "올라온 자료에서 근거를 찾는다. 결과에 근거 충분성 판정(sufficient)과 빠진 핵심어가 함께 온다.",
+    _tool("search_references", "올라온 자료 전체에서 근거 조각을 찾는다(하이브리드 검색). 결과의 sufficient·missing_terms 는 낱말 겹침으로 낸 참고 판정이다 — "
+          "찾은 조각이 질문에 실제로 답하는지는 직접 판단한다. 다른 낱말로 다시 찾을 수 있다.",
           {"query": {"type": "string"}, "project": {"type": "string", "description": "사업 이름, 모르면 빈 문자열"}}),
     _tool("extract_tasks", "회의록 파일에서 부서별 할 일(업무 지시, '~까지' 결정)을 뽑는다.", {"filename": {"type": "string"}}),
-    _tool("assign_group", "사업이 정해지지 않은 파일을 사업 그룹에 배정한다.", {"filename": {"type": "string"}}),
+    _tool("assign_group", "파일의 사업을 정한다. project 를 비우면 코드가 사업 이름 겹침으로 정하고, 원문을 읽고 판단했으면 그 사업 이름을 준다. "
+          "doc_type 은 자료 종류 판단(지금 종류가 맞으면 빈 문자열) — 사람이 화면에서 적용한다.",
+          {"filename": {"type": "string"}, "project": {"type": "string", "description": "사업 이름, 모르면 빈 문자열"},
+           "doc_type": {"type": "string", "enum": ["", *DOC_KINDS]}}),
     _tool("check_consistency", "한 사업의 기획안 예산↔정산, 증빙, 품의 기한, 단운위, 업무 보드 기한, 다가오는 마감을 재정 세칙에 비추어 점검한다.",
           {"project": {"type": "string"}}),
     _tool("update_task_board", "업무 보드 변경을 '제안'한다(사용자 승인 후 적용). add 는 extract_tasks 가 준 출처 조각 id 가 필요하다.",

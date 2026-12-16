@@ -9,6 +9,13 @@
 
 <div class="layout">
 <section class="result" data-testid="result">
+  {% if type_hint %}
+  <form method="post" action="/docs/{{ type_hint.doc_id }}/type" class="card notice small row wrap" data-testid="type-hint">
+    <span class="grow">에이전트 판단: <b>{{ type_hint.filename }}</b>은(는) <b>{{ TYPE_KO.get(type_hint.doc_type, type_hint.doc_type) }}</b>로 보입니다 (지금 {{ TYPE_KO.get(type_hint.was, type_hint.was) }}).</span>
+    <input type="hidden" name="doc_type" value="{{ type_hint.doc_type }}">
+    <button class="btn small">{{ TYPE_KO.get(type_hint.doc_type, type_hint.doc_type) }}(으)로 바꾸기</button>
+  </form>
+  {% endif %}
   {% if f.llm_error %}<p class="card notice small" data-testid="llm-fallback">{{ f.llm_error }}</p>{% endif %}
   {% if f.summary %}
   <h2 class="h2">회의 요약 <span class="muted small">원문에서 확인한 것만</span></h2>
@@ -37,6 +44,7 @@
       </li>
     {% endfor %}
     </ol>
+    {% if f.judged %}<p class="muted small" data-testid="llm-judged">{{ f.judged }}</p>{% endif %}
     {% if f.dropped_by_feedback %}<p class="muted small" data-testid="dropped-note">이전에 ‘이미 했음’·‘관련 없음’으로 표시한 항목 {{ f.dropped_by_feedback }}개는 다시 넣지 않았습니다.</p>{% endif %}
   {% elif f.type == 'request_missing_info' %}
     <div class="card notice">

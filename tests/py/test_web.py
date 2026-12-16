@@ -1303,3 +1303,25 @@ def test_claude_connection_error_falls_back_to_the_rule_policy(client, monkeypat
     page = upload(client, MINUTES)
     assert 'data-testid="llm-fallback"' in page.text and "ConnectionError" in page.text and "정책 규칙 기반" in page.text
     assert 'data-testid="proposal"' in page.text                     # 규칙 정책이 할 일을 뽑음
+
+
+def test_agent_type_suggestion_is_applied_by_a_person_with_one_click(client, monkeypatch):
+    from tests.py.test_agent import FakeClient
+    from kgb.agent.llm import ClaudePolicy
+    from kgb.web import service
+    script = [("assign_group", {"filename": FREE3, "project": "", "doc_type": "plan", "reason": "기획 내용"}),
+              ("abstain", {"message": "끝", "reason": "테스트"})]
+    monkeypatch.setattr(service, "make_policy", lambda: ClaudePolicy(client=FakeClient(script)))
+    login(client)
+    r = client.post("/upload", files={"file": (FREE3, (FREE_DIR / FREE3).read_bytes())}, follow_redirects=False)
+    run_url = r.headers["location"]
+    page = client.get(run_url).text
+    assert 'data-testid="type-hint"' in page and "기획안" in page
+    did = _doc_id(FREE3)
+    with _db() as db:
+        from kgb.web.db import Document
+        assert db.get(Document, did).doc_type == "minutes"            # 바로 바꾸지 않음
+    client.post(f"/docs/{did}/type", data={"doc_type": "plan"}, headers={"referer": "http://testserver" + run_url})
+    with _db() as db:
+        assert db.get(Document, did).doc_type == "plan"
+    assert 'data-testid="type-hint"' not in client.get(run_url).text   # 적용하면 알림이 내려감

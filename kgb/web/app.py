@@ -348,7 +348,11 @@ def run_view(rid: int, request: Request, user: str = Depends(current_user), db: 
     run = db.get(AgentRun, rid) or _404()
     props = db.scalars(select(Proposal).where(Proposal.run_id == rid)).all()
     fb = {f.item_index: f.kind for f in db.scalars(select(Feedback).where(Feedback.run_id == rid, Feedback.user == user))}
-    return page(request, "run.html", run=run, proposals=props, links=_doc_links(db, run.final), feedback=fb)
+    hint = (run.final or {}).get("type_hint")
+    if hint:                                            # 이미 그 종류로 바꿨으면 알림을 내린다
+        d = db.get(Document, hint.get("doc_id") or 0)
+        hint = hint if d and d.doc_type != hint["doc_type"] else None
+    return page(request, "run.html", run=run, proposals=props, links=_doc_links(db, run.final), feedback=fb, type_hint=hint)
 
 
 @app.get("/runs", response_class=HTMLResponse)

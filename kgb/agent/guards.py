@@ -28,8 +28,8 @@ def check(action: str, args: dict, state: RunState, ws: Workspace) -> str | None
     if action not in RUNNERS:
         return f"알 수 없는 행동 '{action}'"
     step_no = len(state.steps) + 1
-    if step_no >= MAX_STEPS and action not in TERMINAL:
-        return f"마지막 스텝({MAX_STEPS})에서는 recommend·request_missing_info·abstain 중 하나만 고를 수 있음"
+    if step_no >= state.max_steps and action not in TERMINAL:
+        return f"마지막 스텝({state.max_steps})에서는 recommend·request_missing_info·abstain 중 하나만 고를 수 있음"
     done = [s for s in state.steps if s["status"] == "ok"]
     if any(args_key(s["action"], s["args"]) == args_key(action, args) for s in done):
         return "같은 행동을 같은 인자로 반복할 수 없음 — 이미 받은 결과를 쓰거나 다른 행동을 고를 것"
@@ -44,7 +44,7 @@ def check(action: str, args: dict, state: RunState, ws: Workspace) -> str | None
 
 def _check_recommend(args: dict, state: RunState, ws: Workspace) -> str | None:
     if not state.grounded:
-        why = state.sufficiency.reason if state.sufficiency else "아직 근거를 찾지 않음"
+        why = (state.sufficiency.reason if state.sufficiency else "아직 근거를 찾지 않음") if state.brain == "rule" else "아직 아무 자료도 보지 않음"
         return f"근거 부족으로 recommend 차단 ({why}). request_missing_info 또는 abstain 을 고를 것"
     items = args.get("items") or []
     if not items:

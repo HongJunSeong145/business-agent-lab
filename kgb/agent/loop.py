@@ -32,7 +32,7 @@ def _with_weekday(iso: str | None) -> str:
 def observe(ws: Workspace, state: RunState) -> str:
     """정책에게 보여 줄 관찰. LLM 정책은 이 글을 그대로(개인정보를 가린 뒤) 받는다"""
     t = state.trigger
-    left = guards.MAX_STEPS - len(state.steps)
+    left = state.max_steps - len(state.steps)
     lines = [f"[관찰] 오늘 {_with_weekday(ws.today.isoformat())} · 남은 스텝 {left}" + (" (이번이 마지막: 끝내는 행동만 가능)" if left == 1 else "")]
     if t["type"] == "upload":
         f = ws.files[t["file"]]
@@ -79,8 +79,9 @@ def observe(ws: Workspace, state: RunState) -> str:
     return "\n".join(lines)
 
 
-def run_agent(ws: Workspace, trigger: dict, policy, max_steps: int = guards.MAX_STEPS) -> RunState:
-    state = RunState(trigger)
+def run_agent(ws: Workspace, trigger: dict, policy, max_steps: int | None = None) -> RunState:
+    state = RunState(trigger, brain=getattr(policy, "name", "rule"))
+    max_steps = state.max_steps = max_steps or getattr(policy, "max_steps", guards.MAX_STEPS)
     state.feedback = fb.view(ws.feedback, trigger)   # 이전 추천에 남긴 '이미 했음'·'관련 없음'은 다시 권하지 않는다
     if trigger["type"] == "task":   # 업무의 출처는 트리거와 함께 관찰한 근거로 본다 (추천에서 인용 가능)
         task = ws.task(trigger["task_id"])

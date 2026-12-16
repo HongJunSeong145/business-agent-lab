@@ -347,3 +347,68 @@ def test_masking_keeps_dates_and_hides_names_next_to_titles():
     assert "2026-12-12" in s and "2026-12-04" in s                    # 날짜는 계좌가 아님 (가리면 기한 계산 불가)
     assert "1002-345-678901" not in s and "345-678" not in s
     assert "김가온" not in s and "박서준" not in s and "홍보국 국장" in s
+
+
+# ── Claude 가 뇌: 근거 충분성·사업 배정·종류도 Claude 가 판단, 코드는 인용만 검사 ─────────────────────
+def _question_ws():
+    ws, cid = _free_ws()
+    return ws, cid
+
+
+def test_claude_judges_sufficiency_but_every_quote_is_still_checked():
+    ws, cid = _question_ws()
+    q = "졸업생 행사 장소 잡는 건 어떻게 됐어?"          # 말을 바꾼 질문: 낱말 겹침 판정은 '근거 없음'(0.06)인데 원문에 답이 있음
+    ok = ("recommend", {"items": [{"text": "집행국이 12/14(월)까지 라운지 대관 신청서 제출",
+                                   "evidence": [{"chunk_id": cid, "quote": "집행국: 라운지 대관 신청서를 다음 주 월요일까지 학생지원팀에 제출."}]}],
+                        "summary": [], "reason": "원문에 답이 있음"})
+    made_up = ("recommend", {"items": [{"text": "사무국이 대관", "evidence": [{"chunk_id": cid, "quote": "사무국이 대관 신청을 맡기로 함"}]}],
+                             "summary": [], "reason": "x"})
+    # 검색 전 추천 → 차단 / 지어낸 인용 → 차단 / 원문 인용 → 통과 (낱말 겹침 판정과 상관없이)
+    client = FakeClient([ok, ("search_references", {"query": q, "project": "", "reason": "근거 찾기"}), made_up, ok])
+    st = run_agent(ws, {"type": "question", "project": "", "text": q}, ClaudePolicy(client=client))
+    assert [s["status"] for s in st.steps] == ["blocked", "ok", "blocked", "ok"] and st.final["type"] == "recommend"
+    assert "아무 자료도 보지 않음" in st.steps[0]["result"] and "원문에 없음" in st.steps[2]["result"]
+    assert not st.sufficiency.ok and "Claude 가 원문을 읽고" in st.final["judged"]   # 규칙 정책이면 막혔을 답 — 화면에 밝힘
+
+
+def test_rule_policy_keeps_the_sufficiency_gate():
+    from kgb.agent.tools import RunState
+    st = RunState({"type": "question", "text": "x"})
+    st.seen["a#1"] = "q"
+    assert st.brain == "rule" and not st.grounded                   # 규칙 정책은 낱말 겹침 판정을 그대로 지킨다
+    st.brain = "llm"
+    assert st.grounded
+
+
+def test_claude_assigns_the_project_and_suggests_the_type_and_gets_more_steps():
+    from datetime import date
+    from kgb.agent.workspace import Workspace
+    ws = Workspace(date(2026, 12, 12), {"송별회": "졸업생 송별회", "간식나눔": "간식 나눔"})
+    ws.add_file(FREE / F3)
+    client = FakeClient([
+        ("assign_group", {"filename": F3, "project": "없는사업", "doc_type": "", "reason": "x"}),
+        ("assign_group", {"filename": F3, "project": "간식나눔", "doc_type": "plan", "reason": "원문을 읽고 판단"}),
+        ("read_document", {"filename": F3, "reason": "원문"}),
+        ("abstain", {"message": "끝", "reason": "테스트"}),
+    ])
+    pol = ClaudePolicy(client=client)
+    st = run_agent(ws, {"type": "upload", "file": F3}, pol)
+    assert "없는 사업" in st.steps[0]["result"]
+    assert ws.files[F3].project == "간식나눔" and "원문을 읽고 판단" in ws.files[F3].assign_reason
+    assert all(c.project == "간식나눔" for c in ws.file_chunks(F3))   # 검색 범위도 따라감
+    assert st.type_hint == {"filename": F3, "doc_type": "plan", "was": "minutes"}
+    assert pol.max_steps == 8 and st.max_steps == 8 and "남은 스텝 8" in client.sent[0][0]["content"][0]["text"]
+
+
+def test_a_tool_call_cut_off_at_the_token_limit_is_not_run(ws_all):
+    class Cut(FakeClient):
+        def _create(self, **kw):
+            r = super()._create(**kw)
+            if len(self.sent) == 1:
+                r.stop_reason = "max_tokens"
+            return r
+    client = Cut([("update_task_board", {"changes": [{"op": "add"}], "reason": "잘림"}),
+                  ("abstain", {"message": "다시", "reason": "짧게"})])
+    st = run_agent(ws_all, {"type": "question", "project": "", "text": "x"}, ClaudePolicy(client=client))
+    assert [s["action"] for s in st.steps] == ["abstain"]          # 잘린 호출은 실행하지 않고 다시 묻는다
+    assert "잘렸습니다" in json.dumps(client.sent[1], ensure_ascii=False)

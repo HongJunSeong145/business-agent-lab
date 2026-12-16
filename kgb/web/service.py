@@ -358,6 +358,8 @@ def run_and_save(db: Session, trigger: dict, user: str | None, policy=None) -> A
         doc = db.scalar(select(Document).where(Document.filename == trigger["file"]))
         if doc and f and f.project and not doc.project:
             doc.project = f.project
+        if doc and st.type_hint and st.type_hint.get("doc_type") != doc.doc_type:   # 종류 판단은 사람이 적용
+            st.final["type_hint"] = {**st.type_hint, "doc_id": doc.id}
     run = AgentRun(user=user, policy=policy.name, today=ws.today.isoformat(), trigger=trigger, final=st.final)
     for s in st.steps:
         run.steps.append(AgentStep(step=s["step"], observation=s.get("observation", ""), action=s["action"],
