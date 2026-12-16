@@ -32,7 +32,9 @@ def load_terms() -> dict[str, list[str]]:
 
 @lru_cache(maxsize=1)
 def _kiwi() -> tuple[Kiwi, dict[str, list[str]]]:
-    kiwi = Kiwi()
+    # 여러 낱말 사전(multi.dict)은 끔: 메모리 약 180MB(무료 배포 인스턴스 512MB 에서 시작하다 멈춤).
+    # 끄기 전후로 평가 지표가 같은지 확인함 (docs/decisions.md 12-16)
+    kiwi = Kiwi(load_multi_dict=False)
     terms = load_terms()
     for w in terms:
         kiwi.add_user_word(w, "NNP", 0)

@@ -12,7 +12,7 @@ dependencies = [
   "pdfplumber>=0.11",
   "python-docx>=1.1",
   "openpyxl>=3.1",
-  "kiwipiepy>=0.18",
+  "kiwipiepy==0.25.1",   # 평가한 버전으로 고정 (배포에서 0.26 이 설치돼 형태소 결과가 달라질 수 있었음)
   "numpy>=1.26",
   "psycopg[binary]>=3.2",   # 배포 DB(PostgreSQL). 로컬은 SQLite
   "anthropic>=2.0",   # LLM 정책(선택): 키가 없으면 규칙 정책으로 동작
