@@ -343,7 +343,16 @@ def run_and_save(db: Session, trigger: dict, user: str | None, policy=None) -> A
     ws = build_workspace(db)
     ws.feedback = feedback_records(db)
     policy = policy or make_policy()
-    st = run_agent(ws, trigger, policy)
+    try:
+        st = run_agent(ws, trigger, policy)
+    except Exception as e:              # Claude 연결 오류(키·네트워크·한도) → 같은 일을 규칙 정책으로. 서비스는 멈추지 않는다
+        if policy.name != "llm":
+            raise
+        ws = build_workspace(db)
+        ws.feedback = feedback_records(db)
+        policy = RulePolicy()
+        st = run_agent(ws, trigger, policy)
+        st.final["llm_error"] = f"Claude 연결 오류({type(e).__name__})로 규칙 기반으로 처리했습니다."
     if trigger["type"] == "upload":
         f = ws.files.get(trigger["file"])
         doc = db.scalar(select(Document).where(Document.filename == trigger["file"]))

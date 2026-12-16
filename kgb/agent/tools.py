@@ -1,8 +1,9 @@
 """
-에이전트 도구 8개와 그 정의(Anthropic tool calling 형식)
+에이전트 도구 9개와 그 정의(Anthropic tool calling 형식)
 
 하는 일: 정책(규칙 또는 LLM)이 고른 행동을 실제로 실행하고, 결과를 RunState 에 남긴다.
-    - 관찰을 늘리는 도구: search_references, extract_tasks, assign_group, check_consistency
+    - 관찰을 늘리는 도구: read_document(원문 전체 — LLM 이 양식 없는 회의록을 직접 읽음), search_references, extract_tasks,
+      assign_group, check_consistency
     - 제안만 하는 도구: update_task_board (보드는 사용자가 승인해야 바뀐다)
     - 끝내는 도구: recommend, request_missing_info, abstain
 입력: Workspace, RunState, 도구 이름과 인자
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 from kgb.groups import COMMON
 from kgb.ingest.chunk import strip_lead, task_line_dept
@@ -36,6 +38,7 @@ class RunState:
     final: dict | None = None
     task_source: str | None = None                                # 업무 도움 요청일 때, 그 업무가 나온 조각 id
     feedback: FeedbackView = field(default_factory=lambda: FeedbackView(""))   # 이전 피드백 (다시 권하지 않을 항목)
+    read: set[str] = field(default_factory=set)                   # read_document 로 원문을 읽은 파일
 
     @property
     def actions(self) -> list[str]:
@@ -47,7 +50,8 @@ class RunState:
         요청 문구 없는 업무 도움 요청이면 그 업무가 나온 조각(원문 확인됨)도 근거다. 요청 문구가 있으면 그 요청에 대한 근거가 있어야 한다"""
         task_only = (self.trigger.get("type") == "task" and not (self.trigger.get("text") or "").strip()
                      and (self.task_source or (self.sufficiency and self.sufficiency.best >= SUFFICIENT_MIN)))
-        return bool((self.sufficiency and self.sufficiency.ok) or self.findings or self.proposals or task_only)
+        read_upload = self.trigger.get("type") == "upload" and self.trigger.get("file") in self.read   # 올라온 자료를 직접 읽음
+        return bool((self.sufficiency and self.sufficiency.ok) or self.findings or self.proposals or task_only or read_upload)
 
 
 @dataclass
@@ -78,6 +82,40 @@ def search_references(ws: Workspace, state: RunState, query: str, project: str =
 
 
 _DEPTS = ("기획국", "재정국", "사무국", "홍보국", "집행국", "회장", "부회장")
+ASSIGNABLE = ("기획국", "재정국", "사무국", "홍보국", "집행국", "회장단", "회장", "부회장")   # 보드 업무를 맡을 수 있는 곳
+MAX_READ_CHARS = 14000          # 한 번에 읽는 원문 길이 (회의록 한 건은 보통 2~6천 자)
+_WD = "월화수목금토일"
+
+
+def _calendar(start: str | None, days: int = 28) -> str:
+    """'12-03(목) 12-04(금) …' — '다음 주 수요일', '행사 전날' 같은 상대 날짜를 YYYY-MM-DD 로 바꿀 때 참고"""
+    try:
+        d0 = date.fromisoformat(start or "")
+    except ValueError:
+        return ""
+    return " ".join(f"{(d0 + timedelta(i)).isoformat()}({_WD[(d0 + timedelta(i)).weekday()]})" for i in range(days))
+
+
+def read_document(ws: Workspace, state: RunState, filename: str) -> ToolResult:
+    """파일 원문을 조각 id 와 함께 돌려준다. LLM 이 양식이 정해지지 않은 회의록(발언 기록·서술형·글머리)을 직접 읽고
+    할 일을 판단하게 한다. 할 일 제안·요약에는 여기서 받은 조각 id 와 원문 인용이 필요하다 (코드가 원문과 대조)"""
+    cs = ws.file_chunks(filename)
+    if not cs:
+        return ToolResult(f"'{filename}' 없음", {"error": f"파일 '{filename}'이 작업 공간에 없음", "files": list(ws.files)})
+    out, used, cut = [], 0, False
+    for c in cs:
+        text = (c.source or c.text).strip()
+        if used + len(text) > MAX_READ_CHARS:
+            cut = True
+            break
+        used += len(text)
+        out.append({"chunk_id": c.chunk_id, "where": c.location_label(), "text": text})
+        _remember(state, c.chunk_id, text.split("\n")[0][:120])
+    state.read.add(filename)
+    f = ws.files[filename]
+    data = {"filename": filename, "doc_type": f.doc_type, "doc_date": f.doc_date, "project": f.project, "chunks": out,
+            "truncated": cut, "calendar_from_doc_date": _calendar(f.doc_date)}
+    return ToolResult(f"원문 {len(out)}조각 읽음" + (" (길어서 앞부분만)" if cut else ""), data)
 
 
 def extract_tasks(ws: Workspace, state: RunState, filename: str) -> ToolResult:
@@ -158,14 +196,32 @@ def update_task_board(ws: Workspace, state: RunState, changes: list[dict]) -> To
     made, rejected = [], []
     for ch in changes:
         op = ch.get("op")
+        why = _bad_due(ch.get("due") or "")
         if op == "add":
             src = ch.get("source_chunk_id", "")
+            quote = (ch.get("quote") or "").strip() or state.seen.get(src, "")
+            title = (ch.get("title") or "").strip()
+            dup = next((b for b in ws.board if b.department == ch.get("department") and title and _same_task(b, title, ch.get("due") or "")), None)
+            same = next((m for m in made if m["op"] == "add" and m["department"] == ch.get("department") and m["title"] == title), None)
             if src not in state.seen:
-                rejected.append({**ch, "why": "출처 조각이 이번 작업에서 확인한 근거가 아님"})
+                why = "출처 조각이 이번 작업에서 확인한 근거가 아님"
+            elif not verify_quote(ws, src, quote):
+                why = "인용문이 출처 조각 원문에 없음 — 원문 그대로 옮길 것"     # 원문에 없는 업무를 지어내지 못하게
+            elif ch.get("department") not in ASSIGNABLE:
+                why = "담당은 " + "·".join(ASSIGNABLE[:6]) + " 중 하나"
+            elif not title:
+                why = "제목이 비어 있음"
+            elif dup or same:
+                why = f"보드에 이미 있음: {dup.id} {dup.title}" if dup else "같은 제안을 두 번 함"
+            if why:
+                rejected.append({**ch, "why": why})
                 continue
+            ch = {**ch, "title": title, "quote": quote}
         elif op == "update":
             if not ws.task(ch.get("task_id", "")):
-                rejected.append({**ch, "why": "보드에 없는 업무"})
+                why = "보드에 없는 업무"
+            if why:
+                rejected.append({**ch, "why": why})
                 continue
         else:
             rejected.append({**ch, "why": "op 는 add 또는 update"})
@@ -176,6 +232,28 @@ def update_task_board(ws: Workspace, state: RunState, changes: list[dict]) -> To
     ws.proposals.extend(made)
     return ToolResult(f"보드 변경 제안 {len(made)}건 (승인 대기)" + (f", 거절 {len(rejected)}건" if rejected else ""),
                       {"proposed": made, "rejected": rejected, "note": "보드는 사용자가 승인해야 바뀝니다"})
+
+
+def _words(title: str) -> set[str]:
+    return {w for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", title)}
+
+
+def _same_task(b: Task, title: str, due: str) -> bool:
+    """보드에 이미 있는 업무인가: 제목이 서로 포함되거나, 기한이 같고 핵심 낱말(2자 이상)을 함께 씀
+    ('송별회 포스터 게시' ↔ '포스터 올리기', 둘 다 12-17)"""
+    if b.title in title or title in b.title:
+        return True
+    return bool(due) and b.due == due and bool(_words(b.title) & _words(title))
+
+
+def _bad_due(due: str) -> str | None:
+    if not due:
+        return None
+    try:
+        date.fromisoformat(due)
+    except ValueError:
+        return f"기한 '{due}'은 YYYY-MM-DD 형식이어야 함 (정해지지 않았으면 빈 문자열)"
+    return None
 
 
 # ── 끝내는 도구 ───────────────────────────────────────────────────────────────
@@ -196,13 +274,20 @@ def verify_quote(ws: Workspace, chunk_id: str, quote: str) -> bool:
     return bool(c) and quote_in_chunk(quote, c)
 
 
-def recommend(ws: Workspace, state: RunState, items: list[dict]) -> ToolResult:
+SUMMARY_KINDS = ("결정", "미정", "다음 회의", "보고")
+
+
+def recommend(ws: Workspace, state: RunState, items: list[dict], summary: list[dict] | None = None) -> ToolResult:
+    """다음 할 일(items)과, 자료를 읽었으면 그 요약(summary: 결정·미정·다음 회의·보고 — 항목마다 원문 인용)"""
+    summ = [{"kind": s["kind"], "text": s["text"], "evidence": [evidence_card(ws, s["chunk_id"], s["quote"])]} for s in summary or []]
     out = []
     for it in state.feedback.keep(items):     # '이미 했음'·같은 맥락의 '관련 없음'은 다시 권하지 않는다
         cards = [evidence_card(ws, e["chunk_id"], e["quote"]) for e in it["evidence"]]
         out.append({"text": it["text"], "evidence": cards})
     n = len(state.feedback.dropped)
     state.final = {"type": "recommend", "items": out, "proposals": state.proposals, "dropped_by_feedback": n}
+    if summ:
+        state.final["summary"] = summ
     return ToolResult(f"추천 {len(out)}건" + (f" (이전 피드백으로 뺀 항목 {n}개)" if n else ""), {"items": out, "dropped_by_feedback": n})
 
 
@@ -218,12 +303,13 @@ def abstain(ws: Workspace, state: RunState, message: str) -> ToolResult:
 
 
 RUNNERS = {
+    "read_document": lambda ws, st, a: read_document(ws, st, a["filename"]),
     "search_references": lambda ws, st, a: search_references(ws, st, a["query"], a.get("project", "")),
     "extract_tasks": lambda ws, st, a: extract_tasks(ws, st, a["filename"]),
     "assign_group": lambda ws, st, a: assign_group(ws, st, a["filename"]),
     "check_consistency": lambda ws, st, a: check_consistency(ws, st, a["project"]),
     "update_task_board": lambda ws, st, a: update_task_board(ws, st, a["changes"]),
-    "recommend": lambda ws, st, a: recommend(ws, st, a["items"]),
+    "recommend": lambda ws, st, a: recommend(ws, st, a["items"], a.get("summary") or []),
     "request_missing_info": lambda ws, st, a: request_missing_info(ws, st, a["missing"], a["message"]),
     "abstain": lambda ws, st, a: abstain(ws, st, a["message"]),
 }
@@ -241,6 +327,8 @@ _EVID = {"type": "array", "items": {"type": "object", "additionalProperties": Fa
                                                     "quote": {"type": "string", "description": "그 조각 원문에서 그대로 옮긴 문장"}}}}
 
 TOOL_DEFS = [
+    _tool("read_document", "자료 한 건의 원문 전체를 조각 id 와 함께 읽는다(문서 날짜 기준 달력 포함). 회의록이 올라오면 먼저 읽고, "
+          "양식이 없어도(발언·서술·글머리) 결정된 할 일·미정 사항을 직접 판단한다.", {"filename": {"type": "string"}}),
     _tool("search_references", "올라온 자료에서 근거를 찾는다. 결과에 근거 충분성 판정(sufficient)과 빠진 핵심어가 함께 온다.",
           {"query": {"type": "string"}, "project": {"type": "string", "description": "사업 이름, 모르면 빈 문자열"}}),
     _tool("extract_tasks", "회의록 파일에서 부서별 할 일(업무 지시, '~까지' 결정)을 뽑는다.", {"filename": {"type": "string"}}),
@@ -249,15 +337,23 @@ TOOL_DEFS = [
           {"project": {"type": "string"}}),
     _tool("update_task_board", "업무 보드 변경을 '제안'한다(사용자 승인 후 적용). add 는 extract_tasks 가 준 출처 조각 id 가 필요하다.",
           {"changes": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                                                   "required": ["op", "task_id", "title", "department", "due", "source_chunk_id"],
+                                                   "required": ["op", "task_id", "title", "department", "due", "source_chunk_id", "quote"],
                                                    "properties": {"op": {"type": "string", "enum": ["add", "update"]},
                                                                   "task_id": {"type": "string", "description": "update 일 때 보드 업무 id, add 면 빈 문자열"},
                                                                   "title": {"type": "string"}, "department": {"type": "string"},
                                                                   "due": {"type": "string", "description": "YYYY-MM-DD"},
-                                                                  "source_chunk_id": {"type": "string"}}}}}),
-    _tool("recommend", "근거가 충분할 때만: 다음 할 일·답을 항목별로, 각 항목에 근거(조각 id + 원문 인용)를 붙여 낸다. 작업을 끝낸다.",
+                                                                  "source_chunk_id": {"type": "string"},
+                                                                  "quote": {"type": "string", "description": "출처 조각 원문에서 이 할 일이 나온 문장을 그대로 옮김"}}}}}),
+    _tool("recommend", "근거가 충분할 때만: 다음 할 일·답을 항목별로, 각 항목에 근거(조각 id + 원문 인용)를 붙여 낸다. "
+          "올라온 자료를 읽었으면 summary 에 그 요약(결정·미정·다음 회의·보고)을 항목마다 원문 인용과 함께, 아니면 빈 목록. 작업을 끝낸다.",
           {"items": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["text", "evidence"],
-                                                "properties": {"text": {"type": "string"}, "evidence": _EVID}}}}),
+                                                "properties": {"text": {"type": "string"}, "evidence": _EVID}}},
+           "summary": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                                  "required": ["kind", "text", "chunk_id", "quote"],
+                                                  "properties": {"kind": {"type": "string", "enum": list(SUMMARY_KINDS)},
+                                                                 "text": {"type": "string", "description": "한 문장 요약"},
+                                                                 "chunk_id": {"type": "string"},
+                                                                 "quote": {"type": "string", "description": "그 조각 원문에서 그대로 옮긴 문장"}}}}}),
     _tool("request_missing_info", "자료에 아직 없거나 정해지지 않아 답할 수 없을 때, 무엇이 필요한지 구체적으로 요청한다. 작업을 끝낸다.",
           {"missing": {"type": "array", "items": {"type": "string"}}, "message": {"type": "string"}}),
     _tool("abstain", "자료에 근거가 없어 답하지 않는다(일반론으로 채우지 않음). 작업을 끝낸다.", {"message": {"type": "string"}}),

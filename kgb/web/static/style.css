@@ -483,3 +483,8 @@ select.mini { width: auto; padding: 3px 28px 3px 10px; font-size: 12px; border-r
 .version-list .purge-now[open] { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .version-list .purge-now[open] form { margin-top: 0; }
 @media (max-width: 640px) { .version-list .purge-now input { width: 100%; flex: 1; } .version-list li > .grow { flex-basis: 100%; } }
+/* 회의 요약 (Claude 가 원문을 읽고 정리, 항목마다 원문 근거) */
+.meeting-summary .h3 { margin: 10px 0 4px; }
+.meeting-summary .h3:first-child { margin-top: 0; }
+.meeting-summary summary { cursor: pointer; }
+.meeting-summary details[open] summary { margin-bottom: 6px; }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace as NS
+from pathlib import Path
 
 import pytest
 
@@ -271,3 +272,78 @@ def test_due_dates_in_other_formats_and_new_year():
     assert find_due_dates("1/5까지 제출", 2026, until_only=True, after="2026-12-10") == ["2027-01-05"]   # 12월 회의의 1월 기한
     assert find_due_dates("12월 22일 행사", 2026, until_only=True) == []                                # 행사일은 기한 아님
     assert find_due_dates("2026/12/10 작성", 2026) == []                                                # 연도가 붙은 날짜를 12/10 으로 오인 안 함
+
+
+# ── Claude 가 원문을 읽고 할 일·회의 요약 (가짜 클라이언트: 키·네트워크 없이 코드의 검사를 확인) ─────────
+FREE = Path(__file__).parents[1] / "fixtures" / "minutes_freeform"
+F3 = "자유서술3_혼합형_회의록_20261211.txt"
+
+
+def _free_ws(name=F3, today="2026-12-12", board=()):
+    from datetime import date
+    from kgb.agent.workspace import Workspace
+    ws = Workspace(date.fromisoformat(today), {})
+    ws.add_file(FREE / name)
+    ws.board = list(board)
+    return ws, ws.file_chunks(name)[0].chunk_id
+
+
+def test_claude_reads_free_form_minutes_and_only_grounded_tasks_and_summary_get_through():
+    ws, cid = _free_ws(board=[Task("송별회 포스터 게시", "홍보국", "2026-12-17", "todo", None)])
+    add = lambda title, dept, due, quote: {"op": "add", "task_id": "", "title": title, "department": dept, "due": due,
+                                           "source_chunk_id": cid, "quote": quote}
+    client = FakeClient([
+        ("read_document", {"filename": F3, "reason": "회의록이 올라옴 → 원문부터"}),
+        ("update_task_board", {"changes": [
+            add("라운지 대관 신청서 제출", "집행국", "2026-12-14", "집행국: 라운지 대관 신청서를 다음 주 월요일까지 학생지원팀에 제출."),
+            add("진행 대본 작성", "기획국", "2026-12-16", "진행 대본은 기획국 [이름 가림] 국장이 12월 16일까지 쓰기로 함."),   # 가린 이름 그대로 인용
+            add("가능 예산 확인", "재정국", "", "재정국이 쓸 수 있는 금액이 얼마인지만 미리 알아보기로 함"),             # 기한 없음
+            add("무대 섭외", "집행국", "2026-12-15", "집행국이 무대를 섭외하기로 함"),                                   # 원문에 없음 → 거절
+            add("포스터 올리기", "홍보국", "2026-12-17", "홍보 포스터는 홍보국이 12/17(목)까지 올리기로."),              # 보드에 있음 → 거절
+            add("기념품 주문", "총무부", "2026-12-20", "사무국이 맡기로 했던 기념품 주문은"),                             # 없는 부서 → 거절
+            add("명단 정리", "사무국", "12월 20일", "작성 사무국원(가상)"),                                             # 날짜 형식 → 거절
+        ], "reason": "결정된 할 일을 보드에 제안"}),
+        ("recommend", {"items": [{"text": "집행국은 월요일까지 대관 신청서 제출", "evidence": [
+                           {"chunk_id": cid, "quote": "라운지 대관 신청서를 다음 주 월요일까지 학생지원팀에 제출"}]}],
+                       "summary": [{"kind": "미정", "text": "기념품 주문은 예산이 정해진 뒤로", "chunk_id": cid, "quote": "기념품 주문은 예산이 정해진 뒤로 미룸"},
+                                   {"kind": "결정", "text": "송별회 12/23 저녁", "chunk_id": cid, "quote": "송별회는 12월 23일(수) 저녁"}],
+                       "reason": "정리"}),
+    ])
+    st = run_agent(ws, {"type": "upload", "file": F3}, ClaudePolicy(client=client))
+    assert [s["action"] for s in st.steps] == ["read_document", "update_task_board", "recommend"]
+    assert [(p["department"], p["due"]) for p in st.proposals] == [("집행국", "2026-12-14"), ("기획국", "2026-12-16"), ("재정국", "")]
+    rejected = st.steps[1]["result"]
+    assert "거절 4건" in rejected
+    assert [s["kind"] for s in st.final["summary"]] == ["미정", "결정"] and st.final["summary"][0]["evidence"][0]["quote"]
+    sent = json.dumps(client.sent, ensure_ascii=False)
+    assert "김가온" not in sent and "[이름 가림]" in sent                 # 원문의 이름은 가려서 보냈다
+    assert "2026-12-14(월)" in sent                                        # 상대 날짜를 계산할 달력을 줬다
+
+
+def test_claude_summary_with_a_made_up_quote_is_blocked():
+    ws, cid = _free_ws()
+    client = FakeClient([
+        ("read_document", {"filename": F3, "reason": "원문"}),
+        ("recommend", {"items": [{"text": "대관", "evidence": [{"chunk_id": cid, "quote": "라운지 대관 신청서를 다음 주 월요일까지"}]}],
+                       "summary": [{"kind": "결정", "text": "회비 인상", "chunk_id": cid, "quote": "학생회비를 2만 원으로 올리기로 함"}],
+                       "reason": "정리"}),
+        ("abstain", {"message": "요약 근거를 다시 확인해야 함", "reason": "차단됨"}),
+    ])
+    st = run_agent(ws, {"type": "upload", "file": F3}, ClaudePolicy(client=client))
+    assert st.steps[1]["status"] == "blocked" and "요약 1번의 인용문" in st.steps[1]["result"]
+    assert st.final["type"] == "abstain"
+
+
+def test_rule_policy_still_finds_nothing_in_free_form_minutes():
+    """기준선 기록: 규칙 정책은 양식 없는 회의록에서 할 일을 뽑지 못한다 (eval/run_minutes.py 의 규칙 0/11)"""
+    for name, today in [(F3, "2026-12-12")]:
+        ws, _ = _free_ws(name, today)
+        st = run_agent(ws, {"type": "upload", "file": name}, RulePolicy())
+        assert not st.proposals
+
+
+def test_masking_keeps_dates_and_hides_names_next_to_titles():
+    s = mask("오늘 2026-12-12(토), 기한 2026-12-04 · 계좌 1002-345-678901 · 기획국 김가온 국장이 대본 · 회장 박서준이 처리 · 홍보국 국장 회의")
+    assert "2026-12-12" in s and "2026-12-04" in s                    # 날짜는 계좌가 아님 (가리면 기한 계산 불가)
+    assert "1002-345-678901" not in s and "345-678" not in s
+    assert "김가온" not in s and "박서준" not in s and "홍보국 국장" in s

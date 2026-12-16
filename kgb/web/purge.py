@@ -212,6 +212,8 @@ class _Scrub:
             out = {k: self(v) for k, v in obj.items()}
             if _from_doc(obj.get("source_chunk_id"), self.name):
                 out.update(source_chunk_id="", stale=STALE)
+                if "quote" in obj:                      # Claude 가 붙인 제안의 원문 인용
+                    out["quote"] = MASK
             if isinstance(obj.get("evidence"), list) and obj["evidence"] and all(_cites(e, self.name) for e in obj["evidence"]):
                 out["text"] = f"{MASK}의 내용 — 근거 자료가 삭제되어 가렸습니다"   # 그 자료만 근거인 항목은 글 전체가 인용
             return out

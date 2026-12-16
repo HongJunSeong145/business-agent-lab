@@ -219,11 +219,19 @@ def _answers(e: Evidence, types: list[str]) -> bool:
 
 
 # ── 인용 검증 (P1 grounding.ts 를 옮김: 공백 무시 부분 문자열 일치) ─────────────────────────────
+_MASKED = re.compile(r"\[[^\[\]]{1,6}가림\]")
+
+
 def _squash(s: str) -> str:
     return re.sub(r"\s+", "", s)
 
 
 def quote_in_chunk(quote: str, chunk: Chunk) -> bool:
     """인용문이 원문(chunk.source)에 그대로 있는가 (공백 무시). 다시 쓴 검색용 글(chunk.text)은 기준이 아니다."""
-    q = _squash(quote)
-    return len(q) >= 4 and q in _squash(chunk.source or chunk.text)
+    q, src = _squash(quote), _squash(chunk.source or chunk.text)
+    if _MASKED.search(q):                       # 개인정보를 가린 원문을 보고 옮긴 인용: 가린 자리는 아무 글자(짧게)로 본다
+        parts = _MASKED.split(q)
+        if sum(len(p) for p in parts) < 4:
+            return False
+        return re.search(".{1,40}?".join(re.escape(p) for p in parts), src) is not None
+    return len(q) >= 4 and q in src

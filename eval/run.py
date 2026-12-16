@@ -9,7 +9,8 @@
 출력: 표준 출력 + eval/results/latest.md (마크다운 표, 커밋 대상)
 
 옵션:
-    --section retrieval|abstain|agent|task|all   (기본 all. task = 업무 도움 요청 시나리오, 참고용)
+    --section retrieval|abstain|agent|task|minutes|all   (기본 all. task = 업무 도움 요청 시나리오, 참고용,
+              minutes = 자유 서술 회의록에서 할 일 추출)
     --live    에이전트 평가에 실제 LLM(Anthropic)을 쓴다. 없으면 규칙 기반 정책으로만 잰다
     --repeat N  --live 일 때 시나리오 반복 횟수 (기본 3)
 """
@@ -92,7 +93,7 @@ def eval_retrieval(lines: list[str]) -> dict:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="KGB_Agent 2.0 평가")
-    ap.add_argument("--section", default="all", choices=["retrieval", "abstain", "agent", "task", "all"])
+    ap.add_argument("--section", default="all", choices=["retrieval", "abstain", "agent", "task", "minutes", "all"])
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--repeat", type=int, default=3)
     args = ap.parse_args(argv)
@@ -114,6 +115,9 @@ def main(argv=None):
     if args.section in ("task", "all"):
         from .run_agent import eval_task_scenarios
         eval_task_scenarios(lines, live=args.live, repeat=args.repeat)
+    if args.section in ("minutes", "all"):
+        from .run_minutes import eval_minutes
+        eval_minutes(lines, live=args.live, repeat=args.repeat)
     text = "\n".join(lines)
     print(text)
     if args.section == "all":

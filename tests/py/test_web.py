@@ -1257,3 +1257,49 @@ def test_documents_for_an_archived_project_still_land_in_its_folder(client):
     with _db() as db:
         assert db.scalar(select(Document.project).where(Document.filename == MINUTES)) == "간식나눔"
     assert MINUTES in client.get("/projects/간식나눔").text
+
+
+# ── Claude 정책: 회의 요약 화면, 연결 오류 시 규칙으로 대체 ─────────────────────────────
+FREE3 = "자유서술3_혼합형_회의록_20261211.txt"
+FREE_DIR = ROOT_FILES.parents[2] / "tests" / "fixtures" / "minutes_freeform"
+
+
+def test_claude_upload_shows_meeting_summary_and_grounded_proposals(client, monkeypatch):
+    from tests.py.test_agent import FakeClient
+    from kgb.agent.llm import ClaudePolicy
+    from kgb.web import service
+    cid = f"{FREE3}#1"
+    script = [
+        ("read_document", {"filename": FREE3, "reason": "원문부터"}),
+        ("update_task_board", {"changes": [{"op": "add", "task_id": "", "title": "라운지 대관 신청서 제출", "department": "집행국",
+                                            "due": "2026-12-14", "source_chunk_id": cid,
+                                            "quote": "라운지 대관 신청서를 다음 주 월요일까지 학생지원팀에 제출"}], "reason": "할 일"}),
+        ("recommend", {"items": [{"text": "집행국: 월요일까지 대관 신청서", "evidence": [{"chunk_id": cid, "quote": "라운지 대관 신청서를 다음 주 월요일까지"}]}],
+                       "summary": [{"kind": "미정", "text": "기념품 주문은 예산이 정해진 뒤로 미룸", "chunk_id": cid, "quote": "기념품 주문은 예산이 정해진 뒤로 미룸"}],
+                       "reason": "정리"}),
+    ]
+    monkeypatch.setattr(service, "make_policy", lambda: ClaudePolicy(client=FakeClient(script)))
+    login(client)
+    r = client.post("/upload", files={"file": (FREE3, (FREE_DIR / FREE3).read_bytes())}, follow_redirects=False)
+    page = client.get(r.headers["location"]).text
+    assert "정책 Claude" in page and 'data-testid="meeting-summary"' in page and "기념품 주문은 예산이 정해진 뒤로 미룸" in page
+    assert page.count('data-testid="proposal"') == 1 and "라운지 대관 신청서 제출" in page
+
+
+def test_claude_connection_error_falls_back_to_the_rule_policy(client, monkeypatch):
+    from kgb.web import service
+
+    class Broken:
+        name = "llm"
+
+        def decide(self, *a):
+            raise ConnectionError("network down")
+
+        def feedback(self, *a):
+            pass
+
+    monkeypatch.setattr(service, "make_policy", lambda: Broken())
+    login(client)
+    page = upload(client, MINUTES)
+    assert 'data-testid="llm-fallback"' in page.text and "ConnectionError" in page.text and "정책 규칙 기반" in page.text
+    assert 'data-testid="proposal"' in page.text                     # 규칙 정책이 할 일을 뽑음

@@ -9,6 +9,16 @@
 
 <div class="layout">
 <section class="result" data-testid="result">
+  {% if f.llm_error %}<p class="card notice small" data-testid="llm-fallback">{{ f.llm_error }}</p>{% endif %}
+  {% if f.summary %}
+  <h2 class="h2">회의 요약 <span class="muted small">원문에서 확인한 것만</span></h2>
+  <div class="card meeting-summary" data-testid="meeting-summary">
+    {% for kind in ['결정', '미정', '다음 회의', '보고'] %}{% set rows = f.summary | selectattr('kind', 'equalto', kind) | list %}{% if rows %}
+    <p class="h3">{{ kind }}</p>
+    <ul class="list">{% for x in rows %}<li data-testid="summary-item"><details><summary>{{ x.text }}</summary>{% for e in x.evidence %}{{ evidence_card(e, links) }}{% endfor %}</details></li>{% endfor %}</ul>
+    {% endif %}{% endfor %}
+  </div>
+  {% endif %}
   <h2 class="h2">결과 {{ final_badge(f) }}</h2>
   {% if f.type == 'recommend' %}
     <ol class="recs">

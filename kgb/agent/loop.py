@@ -22,14 +22,21 @@ _TYPE_KO = {"minutes": "회의록", "plan": "기획안", "settlement": "정산�
             "manual": "집행 매뉴얼", "promo": "홍보자료", "other": "기타"}
 
 
+def _with_weekday(iso: str | None) -> str:
+    try:
+        return f"{iso}({'월화수목금토일'[date.fromisoformat(iso).weekday()]})"
+    except (TypeError, ValueError):
+        return str(iso)
+
+
 def observe(ws: Workspace, state: RunState) -> str:
     """정책에게 보여 줄 관찰. LLM 정책은 이 글을 그대로(개인정보를 가린 뒤) 받는다"""
     t = state.trigger
     left = guards.MAX_STEPS - len(state.steps)
-    lines = [f"[관찰] 오늘 {ws.today.isoformat()} · 남은 스텝 {left}" + (" (이번이 마지막: 끝내는 행동만 가능)" if left == 1 else "")]
+    lines = [f"[관찰] 오늘 {_with_weekday(ws.today.isoformat())} · 남은 스텝 {left}" + (" (이번이 마지막: 끝내는 행동만 가능)" if left == 1 else "")]
     if t["type"] == "upload":
         f = ws.files[t["file"]]
-        lines.append(f"트리거: 파일 업로드 '{f.filename}' — {_TYPE_KO.get(f.doc_type, f.doc_type)}, 문서 날짜 {f.doc_date}, "
+        lines.append(f"트리거: 파일 업로드 '{f.filename}' — {_TYPE_KO.get(f.doc_type, f.doc_type)}, 문서 날짜 {_with_weekday(f.doc_date)}, "
                      f"조각 {f.n_chunks}개, 사업: {f.project or '미배정'}")
         project = f.project
     elif t["type"] == "task":

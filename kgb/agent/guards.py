@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 
-from .tools import RUNNERS, TERMINAL, RunState, verify_quote
+from .tools import RUNNERS, SUMMARY_KINDS, TERMINAL, RunState, verify_quote
 from .workspace import Workspace
 
 MAX_STEPS = 6
@@ -52,6 +52,14 @@ def _check_recommend(args: dict, state: RunState, ws: Workspace) -> str | None:
     if all(state.feedback.reason(it) for it in items):
         return ("추천 항목이 모두 이전 피드백('이미 했음' 또는 이 맥락의 '관련 없음')으로 빠짐 — "
                 "다른 근거를 찾거나, 새로 권할 것이 없다고 abstain 할 것")
+    for i, s in enumerate(args.get("summary") or [], 1):           # 회의 요약도 원문에 있는 것만
+        cid, quote = s.get("chunk_id", ""), s.get("quote", "")
+        if s.get("kind") not in SUMMARY_KINDS:
+            return f"요약 {i}번의 종류는 {'·'.join(SUMMARY_KINDS)} 중 하나"
+        if cid not in state.seen:
+            return f"요약 {i}번의 근거 '{cid}'는 이번 작업에서 확인한 자료가 아님"
+        if not verify_quote(ws, cid, quote):
+            return f"요약 {i}번의 인용문이 '{cid}' 원문에 없음: \"{quote[:40]}\" — 원문 그대로 옮길 것"
     for i, it in enumerate(items, 1):
         ev = it.get("evidence") or []
         if not ev:
