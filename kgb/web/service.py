@@ -81,6 +81,12 @@ def parse_document(doc: Document) -> tuple[ParsedDoc, list[Chunk]]:
     return parsed, [copy.copy(c) for c in cs]
 
 
+def forget_parsed(filename: str) -> None:
+    """영구 삭제한 자료의 읽은 결과를 메모리에서도 지운다"""
+    for k in [k for k, (parsed, _) in _parsed.items() if parsed.filename == filename]:
+        del _parsed[k]
+
+
 def save_upload(db: Session, filename: str, content: bytes, user: str | None) -> Document:
     """파일을 검사·저장한다. 읽는 형식은 사업을 정하지 않는다 (에이전트의 assign_group 이 정함).
     보관만 하는 형식(이미지·PPTX)은 파일 이름으로 종류·사업을 짐작한다 (사람이 사업 폴더에서 바꿀 수 있음)"""
@@ -283,6 +289,7 @@ def decide_proposal(db: Session, pid: int, approve: bool, user: str | None, who:
         elif d["op"] == "update":
             t = db.get(TaskRow, task_id)
             if t:
+                p.payload = {**d, "prev_due": t.due}      # 근거 자료를 지우면 이 기한으로 되돌린다
                 t.due = d["due"] or t.due
     what = f"새 업무 '{d['title']}'" if d["op"] == "add" else f"'{d['title']}' 기한 → {d.get('due')}"
     log(db, who or user or "", "decide", f"에이전트 제안 {'승인' if approve else '거절'}: {what}",

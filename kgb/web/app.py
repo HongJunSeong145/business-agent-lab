@@ -36,6 +36,7 @@ from kgb.groups import COMMON
 from kgb.ingest.parse import UnsupportedFormat
 
 from . import collab
+from . import purge
 from . import contacts as contacts_svc
 from . import service
 from .auth import COOKIE, MAX_AGE, make_cookie, read_cookie, verify_password
@@ -299,8 +300,9 @@ def feedback(run_id: int = Form(...), item_index: int = Form(...), kind: str = F
 @app.get("/docs", response_class=HTMLResponse)
 def docs_list(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
     docs = db.scalars(select(Document).order_by(Document.project, Document.doc_date)).all()
-    moved = request.query_params.get("moved")
+    moved, deleted = request.query_params.get("moved"), request.query_params.get("deleted")
     return page(request, "docs.html", docs=docs, moved=int(moved) if moved and moved.isdigit() else None,
+                deleted=int(deleted) if deleted and deleted.isdigit() else None,
                 folders=service.project_folders(db))
 
 
@@ -318,8 +320,9 @@ def project_create(request: Request, key: str = Form(""), name: str = Form(""), 
 @app.get("/projects/{key}", response_class=HTMLResponse)
 def project_view(key: str, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
     f = service.project_folder(db, key) or _404()
-    added = request.query_params.get("added")
-    return page(request, "project.html", f=f, added=int(added) if added and added.isdigit() else None)
+    added, deleted = request.query_params.get("added"), request.query_params.get("deleted")
+    return page(request, "project.html", f=f, added=int(added) if added and added.isdigit() else None,
+                deleted=int(deleted) if deleted and deleted.isdigit() else None)
 
 
 def _back(request: Request, default: str) -> str:
@@ -354,6 +357,24 @@ def doc_view(did: int, request: Request, chunk: str = "", q: str = "", user: str
     parsed, marked, c = service.chunk_blocks(db, d, chunk or None)
     return page(request, "doc.html", doc=d, parsed=parsed, marked=set(marked), chunk=c, quote=q,
                 image=Path(d.filename).suffix.lower() in IMAGE_TYPES, readable=service.readable(d))
+
+
+@app.get("/docs/{did}/delete", response_class=HTMLResponse)
+def doc_delete_confirm(did: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    """지우기 전에 함께 지워질 것을 모두 보여 준다 (되돌릴 수 없으므로)"""
+    d = db.get(Document, did) or _404()
+    return page(request, "delete_doc.html", doc=d, plan=purge.doc_plan(db, d))
+
+
+@app.post("/docs/{did}/delete")
+def doc_delete(did: int, request: Request, confirm: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d = db.get(Document, did) or _404()
+    if confirm != "yes":
+        raise HTTPException(400)
+    folder = d.project or service.UNASSIGNED
+    plan = purge.delete_document(db, d, who(request, user))
+    dest = f"/projects/{_quote(folder)}" if service.project_folder(db, folder) else "/docs"
+    return RedirectResponse(f"{dest}?deleted={len(plan.tasks)}", status_code=303)
 
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
@@ -416,7 +437,7 @@ def task_edit(request: Request, tid: int, title: str = Form(""), department: str
 def task_delete(request: Request, tid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
     t = db.get(TaskRow, tid) or _404()
     dept = t.department
-    collab.delete_task(db, t, who(request, user))
+    purge.delete_task(db, t, who(request, user))
     return RedirectResponse(f"/depts/{_quote(dept)}", status_code=303)
 
 

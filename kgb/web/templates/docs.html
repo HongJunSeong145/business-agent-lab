@@ -9,6 +9,7 @@
   <span class="muted small">회의록을 올리면 업무 지시·결정에서 할 일과 기한을 뽑아 보드에 제안합니다(승인해야 들어감).</span>
 </form>
 
+{% if deleted is not none %}<p class="small" data-testid="deleted-notice">자료를 영구히 지웠습니다{% if deleted %} — 그 자료에서 나온 업무 {{ deleted }}건도 함께 지웠습니다{% endif %}.</p>{% endif %}
 <section data-testid="project-folders">
   <h2 class="h2">사업별 폴더 <span class="muted small">기획안·예산서·집행 매뉴얼·홍보자료·회의록·정산서를 사업마다 모아 봅니다</span></h2>
   {% if folders %}
@@ -44,7 +45,7 @@
 <h2 class="h2">전체 자료</h2>
 <p class="muted small">종류와 사업은 파일 이름·내용으로 자동으로 정합니다. 틀렸으면 여기서 바꾸세요 — 이후 검색·점검에 바로 반영됩니다.</p>
 <table class="table">
-  <thead><tr><th>파일</th><th>종류</th><th>날짜</th><th>사업</th></tr></thead>
+  <thead><tr><th>파일</th><th>종류</th><th>날짜</th><th>사업</th><th></th></tr></thead>
   <tbody>
   {% for d in docs %}
   <tr>
@@ -64,6 +65,7 @@
         </select>
       </form>
     </td>
+    <td><a class="small warn" href="/docs/{{ d.id }}/delete">삭제</a></td>
   </tr>
   {% endfor %}
   </tbody>

@@ -438,3 +438,10 @@ select.mini { width: auto; padding: 3px 28px 3px 10px; font-size: 12px; border-r
   .me-card input, .me-card select { flex: 1 1 100%; }
   .login { margin-top: 4vh; padding: 28px 20px; }
 }
+
+/* 영구 삭제 확인 */
+.btn.danger { background: var(--warn); color: #fff; border-color: transparent; }
+.btn.danger:hover { filter: brightness(.92); }
+.danger-card { border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+.plan-list { margin: 0 0 12px; padding-left: 18px; display: grid; gap: 10px; }
+.plan-list .sub { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }

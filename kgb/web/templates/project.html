@@ -16,6 +16,7 @@
       </select>
     </form>
     <a class="small" href="/docs/{{ d.id }}/raw">내려받기</a>
+    <a class="small warn" href="/docs/{{ d.id }}/delete" data-testid="folder-doc-delete">삭제</a>
   </span>
 </li>
 {%- endmacro %}
@@ -31,6 +32,7 @@
   <button class="btn primary">이 폴더에 올리기</button>
   <span class="muted small">기획안·예산서·집행 매뉴얼·정산서는 에이전트가 읽고 점검합니다. 포스터·카드뉴스(PNG·JPG)·발표 자료(PPTX)는 보관만 합니다.</span>
 </form>
+{% if deleted is not none %}<p class="small" data-testid="deleted-notice">자료를 영구히 지웠습니다{% if deleted %} — 그 자료에서 나온 업무 {{ deleted }}건도 함께 지웠습니다{% endif %}.</p>{% endif %}
 {% if added %}<p class="small" data-testid="folder-added">보관했습니다. 종류나 사업이 틀렸으면 아래에서 바꾸세요.</p>{% endif %}
 
 <div class="folder" data-testid="folder">

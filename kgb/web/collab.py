@@ -123,14 +123,6 @@ def set_status(db: Session, t: TaskRow, status: str, who: str) -> None:
     db.commit()
 
 
-def delete_task(db: Session, t: TaskRow, who: str) -> None:
-    log(db, who, "edit", f"업무를 지움: {t.title}", t.department, None)
-    for c in db.scalars(select(ChecklistItem).where(ChecklistItem.task_id == t.id)):
-        db.delete(c)
-    db.delete(t)
-    db.commit()
-
-
 # ── 체크리스트·메모 ───────────────────────────────────────────────────────────
 def add_check(db: Session, t: TaskRow, text: str, who: str, evidence: dict | None = None, run_id: int | None = None) -> ChecklistItem:
     text = " ".join((text or "").split())[:300]

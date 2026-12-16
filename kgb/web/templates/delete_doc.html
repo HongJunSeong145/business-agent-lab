@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}자료 삭제 · {{ doc.filename }} · KGB_Agent{% endblock %}
+{% block body %}
+<p class="crumbs"><a href="/docs/{{ doc.id }}">‹ {{ doc.filename }}</a></p>
+<h1 class="h1">자료를 영구히 지울까요?</h1>
+<p class="muted">지우면 되돌릴 수 없습니다. 데이터베이스에서 아래 항목이 모두 함께 지워집니다.</p>
+
+<div class="card danger-card" data-testid="delete-plan">
+  <ul class="plan-list">
+    <li><strong>자료</strong> {{ doc.filename }} <span class="muted small">({{ TYPE_KO.get(doc.doc_type, doc.doc_type) }})</span></li>
+    <li data-testid="plan-tasks"><strong>이 자료에서 나온 업무 {{ plan.tasks | length }}건</strong>{% if plan.tasks %} — 체크리스트·메모·기록까지
+      <ul class="sub">{% for t in plan.tasks %}<li>{{ t.title }} <span class="muted small">{{ t.department }}{% if t.due %} · {{ t.due }}{% endif %} · {{ STATUS_KO.get(t.status, t.status) }}</span></li>{% endfor %}</ul>{% endif %}</li>
+    <li data-testid="plan-runs"><strong>이 자료를 근거로 쓴 에이전트 기록 {{ plan.runs | length }}건</strong>{% if plan.pending %} · 승인 대기 제안 {{ plan.pending }}건{% endif %}
+      {% if plan.runs %}<ul class="sub">{% for r in plan.runs %}<li>
+        {% if r.trigger.type == 'upload' %}{{ '이 자료' if r.trigger.file == doc.filename else r.trigger.file }} 올릴 때 분석
+        {% elif r.trigger.type == 'task' %}업무 ‘{{ r.trigger.title }}’ 도움 요청{% else %}질문 “{{ (r.trigger.text or '')[:40] }}”{% endif %}
+        <span class="muted small">{{ r.created_at.strftime('%m/%d %H:%M') }}</span></li>{% endfor %}</ul>{% endif %}</li>
+    {% set others = plan.checks | rejectattr('task_id', 'in', plan.tasks | map(attribute='id') | list) | list %}
+    {% if others %}<li data-testid="plan-checks"><strong>다른 업무의 체크리스트 중 이 자료가 근거인 항목 {{ others | length }}개</strong></li>{% endif %}
+    {% if plan.reverts %}<li data-testid="plan-reverts"><strong>원래 기한으로 되돌릴 업무 {{ plan.reverts | length }}건</strong>
+      <ul class="sub">{% for t, cur, old in plan.reverts %}<li>{{ t.title }} <span class="muted small">{{ cur }} → {{ old or '기한 없음' }}</span></li>{% endfor %}</ul></li>{% endif %}
+  </ul>
+  <p class="muted small">직접 만든 업무와 다른 자료에서 나온 업무는 남습니다. 삭제 사실(파일 이름과 건수)만 작업 기록에 남습니다.</p>
+  <form method="post" action="/docs/{{ doc.id }}/delete" class="row">
+    <input type="hidden" name="confirm" value="yes">
+    <button class="btn danger" data-testid="confirm-delete">영구 삭제</button>
+    <a class="btn" href="/docs/{{ doc.id }}">취소</a>
+  </form>
+</div>
+{% endblock %}

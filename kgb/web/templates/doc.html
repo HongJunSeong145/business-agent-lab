@@ -3,7 +3,7 @@
 {% block body %}
 <p class="crumbs"><a href="/docs">‹ 자료</a> · <a href="/projects/{{ (doc.project or UNASSIGNED) | urlencode }}">{{ doc.project or UNASSIGNED }} 폴더</a></p>
 <h1 class="h1">{{ doc.filename }}</h1>
-<p class="muted small">{{ TYPE_KO.get(doc.doc_type, doc.doc_type) }} · {{ doc.doc_date or '날짜 없음' }} · 사업 {{ doc.project or '미배정' }} · <a href="/docs/{{ doc.id }}/raw">원본 내려받기</a></p>
+<p class="muted small">{{ TYPE_KO.get(doc.doc_type, doc.doc_type) }} · {{ doc.doc_date or '날짜 없음' }} · 사업 {{ doc.project or '미배정' }} · <a href="/docs/{{ doc.id }}/raw">원본 내려받기</a> · <a class="warn" href="/docs/{{ doc.id }}/delete" data-testid="doc-delete">삭제</a></p>
 {% if chunk %}<p class="card notice small" data-testid="source-location">근거 위치: <strong>{{ chunk.location_label() }}</strong>{% if quote %} — “{{ quote }}”{% endif %}</p>{% endif %}
 {% if not readable %}
 <div class="card" data-testid="stored-file">
