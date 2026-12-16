@@ -32,6 +32,11 @@ python eval/pilot/p1_baseline_pilot.py
 ```
 
 ## 웹 실행 (로컬, SQLite)
+실제로 쓸 때: 자료 없이 시작 → 회의록을 올리면 그 내용대로 할 일·달력이 채워짐. 날짜는 한국 시간 오늘
+```bash
+python -m kgb.web.seed && uvicorn kgb.web.app:app --reload
+```
+데모(가상 자료, 날짜를 11/18 로 고정)
 계정과 가상 데모 자료 넣기. 비밀번호를 비워 두면 무작위로 만들어 한 번 보여 줌. 시연에서 직접 올릴 제14차 회의록·꿀잠키트 정산서는 빠져 있음
 ```bash
 KGB_TODAY=2026-11-18 python -m kgb.web.seed --demo

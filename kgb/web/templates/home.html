@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import task_row, proposal_row, activity, bar, evidence_card, trigger_label, final_badge %}
+{% from "macros.html" import task_row, proposal_row, activity, bar, ring, evidence_card, trigger_label, final_badge %}
 {% from "_month.html" import month_cal %}
 {% macro contact_fields(c=None, cat=None) -%}
 <div class="cform">
@@ -12,13 +12,16 @@
 </div>
 {%- endmacro %}
 {% block body %}
-<div class="row between wrap">
-  <h1 class="h1">오늘 <span class="muted small">{{ d.today.strftime('%Y년 %m월 %d일') }}</span></h1>
-  {% if me %}<span class="small muted">{{ me.name }}{% if me.dept %} · {{ me.dept }}{% endif %} <a href="#me" onclick="document.getElementById('me').open=true">바꾸기</a></span>{% endif %}
+<div class="hero">
+  <div>
+    <p class="eyebrow">{{ d.today.strftime('%Y년 %m월 %d일') }} {{ ['월','화','수','목','금','토','일'][d.today.weekday()] }}요일</p>
+    <h1 class="h1">오늘</h1>
+  </div>
+  {% if me %}<a class="me-chip" href="#me" onclick="document.getElementById('me').hidden=false;document.getElementById('me').open=true"><span class="avatar">{{ me.name[:1] }}</span><span>{{ me.name }}{% if me.dept %} · {{ me.dept }}{% endif %}</span><span class="muted">바꾸기&nbsp;</span></a>{% endif %}
 </div>
 
-<details class="card me-card" id="me" {{ 'open' if not me }}>
-  <summary>{% if me %}이 기기에서 쓰는 사람 바꾸기{% else %}<b>먼저, 누구신가요?</b> 이름과 국서를 적으면 내 국서 할 일이 먼저 보이고, 기록에 이름이 남습니다{% endif %}</summary>
+<details class="card me-card" id="me" {{ 'open' if not me }} {{ 'hidden' if me }}>
+  <summary>{% if me %}이 기기에서 쓰는 사람 바꾸기{% else %}<b>먼저, 누구신가요?</b> <span class="muted">이름과 국서를 적으면 내 국서 할 일이 먼저 보이고, 기록에 이름이 남습니다</span>{% endif %}</summary>
   <form method="post" action="/me" class="row wrap" data-testid="me-form">
     <input name="name" required maxlength="20" placeholder="이름" value="{{ me.name if me }}" aria-label="이름">
     <select name="dept" aria-label="국서">{% for n in TEAMS %}<option {{ 'selected' if me and me.dept == n }}>{{ n }}</option>{% endfor %}</select>
@@ -28,22 +31,23 @@
 </details>
 
 <section>
-  <h2 class="h2">해야 할 일
-    <span class="muted small">{{ scope_dept or '전체 국서' }} · 끝나지 않은 업무 {{ today.open }}건</span>
-    {% if me and me.dept %}<span class="seg small">
+  <div class="section-head">
+    <h2 class="h2">해야 할 일
+      <span class="muted small">{{ scope_dept or '전체 국서' }} · 끝나지 않은 업무 {{ today.open }}건</span></h2>
+    {% if me and me.dept %}<span class="seg">
       <a class="{{ 'on' if scope_dept }}" href="/">내 국서</a><a class="{{ 'on' if not scope_dept }}" href="/?scope=all">전체</a></span>{% endif %}
-  </h2>
+  </div>
   {{ month_cal(cal, '/', cal_extra) }}
+  {% if today.pending %}
+  <h3 class="h3 grp">에이전트 제안 — 승인해야 보드에 들어갑니다 <span class="pill warn-pill">{{ today.pending | length }}</span></h3>
+  <ul class="list">{% for p in today.pending[:6] %}{{ proposal_row(p, '/') }}{% endfor %}</ul>
+  {% endif %}
   <div data-testid="week-tasks">
   {% for key, name, rows in today.groups %}
     <h3 class="h3 grp g-{{ key }}">{{ name }} <span class="muted small">{{ rows | length }}</span></h3>
     <ul class="list tasks">{% for r in rows %}{{ task_row(r, not scope_dept) }}{% endfor %}</ul>
-  {% else %}<p class="muted">끝나지 않은 업무가 없습니다. 회의록을 올리면 에이전트가 할 일을 뽑아 제안합니다.</p>{% endfor %}
+  {% else %}<p class="muted small grp">끝나지 않은 업무가 없습니다. 회의록을 올리면 에이전트가 할 일을 뽑아 제안합니다.</p>{% endfor %}
   </div>
-  {% if today.pending %}
-  <h3 class="h3">에이전트 제안 — 승인해야 보드에 들어갑니다 <span class="pill warn-pill">{{ today.pending | length }}</span></h3>
-  <ul class="list">{% for p in today.pending[:6] %}{{ proposal_row(p, '/') }}{% endfor %}</ul>
-  {% endif %}
 </section>
 
 <section class="actions">
@@ -71,9 +75,8 @@
   <div class="dept-status" data-testid="dept-status">
     {% for s in status %}
     <a class="card dstat" href="/depts/{{ s.name | urlencode }}" data-testid="status-{{ s.name }}">
-      <div class="row between"><strong>{{ s.name }}</strong>
-        <span class="small">{% if s.overdue %}<span class="pill warn-pill">지연 {{ s.overdue }}</span>{% endif %}</span></div>
-      <div class="row">{{ bar(s.pct) }}</div>
+      <div class="top">{{ ring(s.pct) }}<div class="grow"><strong>{{ s.name }}</strong><div class="muted small">{{ s.pct }}% 완료</div></div>
+        {% if s.overdue %}<span class="pill warn-pill">지연 {{ s.overdue }}</span>{% endif %}</div>
       <div class="muted small">진행 중 {{ s.doing }} · 남음 {{ s.open }} · 완료 {{ s.done }}/{{ s.total }}</div>
       <div class="muted small last">{% if s.last %}{{ s.last.actor }}: {{ s.last.text | truncate(28, True, '…') }} · {{ s.last.created_at | ago }}{% else %}소식 없음{% endif %}</div>
     </a>

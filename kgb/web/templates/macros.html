@@ -68,3 +68,9 @@
   </form>
 </details>
 {%- endmacro %}
+
+
+{% macro ring(pct) -%}{% set c = 113.1 %}
+<svg class="ring" viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="18" fill="none" stroke-width="6"/>
+  <circle class="val" cx="22" cy="22" r="18" fill="none" stroke-width="6" stroke-dasharray="{{ '%.1f' | format(c * pct / 100) }} {{ c }}"/></svg>
+{%- endmacro %}

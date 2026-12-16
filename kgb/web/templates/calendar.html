@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}달력 · KGB_Agent{% endblock %}
 {% macro item(i) -%}
-<a class="ev k-{{ i.kind }} {{ i.state or '' }}" href="{{ i.href or '#' }}" data-testid="cal-item"
+<a class="ev k-{{ i.kind }} {{ 'dept-' ~ i.dept if i.dept }} {{ i.state or '' }}" href="{{ i.href or '#' }}" data-testid="cal-item"
    title="{% if i.kind == 'proposal' %}{{ i.label }}(승인 전) · {% endif %}{% if i.dept %}{{ i.dept }} · {% endif %}{{ i.title }}{% if i.note %} · {{ i.note }}{% endif %}">
   {%- if i.kind == 'event' %}<b>행사</b> {{ i.project }}
   {%- elif i.kind == 'settle' %}<b>정산 기한</b> {{ i.project }}
@@ -14,9 +14,9 @@
   <h1 class="h1">{{ c.first.year }}년 {{ c.first.month }}월</h1>
   <div class="row">
     {% set q = '&dept=' ~ (c.dept | urlencode) if c.dept else '' %}
-    <a class="btn small" href="/calendar?m={{ c.prev.strftime('%Y-%m') }}{{ q }}" data-testid="cal-prev">← {{ c.prev.month }}월</a>
+    <a class="btn small" href="/calendar?m={{ c.prev.strftime('%Y-%m') }}{{ q }}" data-testid="cal-prev">‹ {{ c.prev.month }}월</a>
     <a class="btn small" href="/calendar{{ '?dept=' ~ (c.dept | urlencode) if c.dept }}">오늘</a>
-    <a class="btn small" href="/calendar?m={{ c.next.strftime('%Y-%m') }}{{ q }}" data-testid="cal-next">{{ c.next.month }}월 →</a>
+    <a class="btn small" href="/calendar?m={{ c.next.strftime('%Y-%m') }}{{ q }}" data-testid="cal-next">{{ c.next.month }}월 ›</a>
   </div>
 </div>
 <p class="row wrap small">

@@ -6,9 +6,9 @@
   <div class="ncal-head">
     <h2 class="ncal-title">{{ c.first.year }}년 {{ c.first.month }}월</h2>
     <div class="ncal-nav">
-      <a class="btn small" href="{{ base }}?m={{ c.prev.strftime('%Y-%m') }}{{ extra }}" aria-label="이전 달" data-testid="hc-prev">‹</a>
+      <a class="btn arrow" href="{{ base }}?m={{ c.prev.strftime('%Y-%m') }}{{ extra }}" aria-label="이전 달" data-testid="hc-prev">‹</a>
       <a class="btn small" href="{{ base }}{{ '?' ~ extra[1:] if extra }}" data-testid="hc-today">오늘</a>
-      <a class="btn small" href="{{ base }}?m={{ c.next.strftime('%Y-%m') }}{{ extra }}" aria-label="다음 달" data-testid="hc-next">›</a>
+      <a class="btn arrow" href="{{ base }}?m={{ c.next.strftime('%Y-%m') }}{{ extra }}" aria-label="다음 달" data-testid="hc-next">›</a>
     </div>
   </div>
   <table class="ncal">
@@ -45,7 +45,7 @@
     </div>
   </div>
   {% if not c.days %}<p class="muted small ncal-empty" data-testid="hc-empty">이 달에는 기한이 있는 일이 없습니다. 회의록을 올리면 업무 지시의 기한이 이 달력에 들어옵니다(승인 전에는 점선).</p>{% endif %}
-  <p class="ncal-legend muted small"><span class="chip-s dept-기획국"></span>기획 <span class="chip-s dept-재정국"></span>재정 <span class="chip-s dept-사무국"></span>사무 <span class="chip-s dept-홍보국"></span>홍보 <span class="chip-s dept-집행국"></span>집행 · <span class="chip-s k-proposal"></span>승인 전 제안 · <span class="chip-s overdue"></span>기한 지남</p>
+  <p class="ncal-legend muted small"><span><span class="chip-s dept-기획국"></span>기획</span> <span><span class="chip-s dept-재정국"></span>재정</span> <span><span class="chip-s dept-사무국"></span>사무</span> <span><span class="chip-s dept-홍보국"></span>홍보</span> <span><span class="chip-s dept-집행국"></span>집행</span> <span><span class="chip-s k-event"></span>행사</span> <span><span class="chip-s k-proposal"></span>승인 전 제안</span> <span><span class="chip-s overdue"></span>기한 지남</span></p>
 </section>
 {%- endmacro %}
 
