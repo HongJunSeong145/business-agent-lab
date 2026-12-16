@@ -544,3 +544,16 @@ def test_home_calendar_is_empty_until_minutes_bring_dates(empty):
     login(empty)
     home = empty.get("/").text
     assert 'data-testid="home-calendar"' in home and 'data-testid="hc-empty"' in home and 'data-testid="hc-item"' not in home
+
+
+def test_uploading_minutes_in_another_layout_fills_the_calendar(empty):
+    """빈 상태에서 데모와 다른 양식의 회의록 하나 → 할 일 4건이 승인 전 제안으로 달력에 → 승인하면 업무로"""
+    from pathlib import Path
+    login(empty)
+    f = Path(__file__).parents[1] / "fixtures" / "minutes_variants" / "v3_글머리_회의록_20261210.txt"
+    r = empty.post("/upload", files={"file": (f.name, f.read_bytes())}, follow_redirects=False)
+    run = r.headers["location"]
+    page = empty.get(run).text
+    assert page.count("/approve") == 4 and "카드뉴스 제작" in page
+    cal = empty.get("/?m=2026-12&scope=all").text.split('data-testid="home-calendar"')[1].split("</section>")[0]
+    assert cal.count("k-proposal") >= 4 and "카드뉴스 제작" in cal.split('data-date="2026-12-16"')[1].split("</td>")[0]

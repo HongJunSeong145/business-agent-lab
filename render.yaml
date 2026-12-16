@@ -76,9 +76,9 @@ services:
         generateValue: true
       - key: KGB_SECURE_COOKIE
         value: "1"
-      # 데모 기준일: 제14차 회의록(11/17)을 시연에서 직접 올리는 시나리오. 실제 운영이면 비워 둔다(= 오늘 날짜).
-      - key: KGB_TODAY
-        value: "2026-11-18"
+      # 날짜·시각은 한국 시간 ('오늘'·D-day·기한 지남). KGB_TODAY 는 넣지 않는다 = 실제 오늘 (평가·테스트만 날짜를 고정)
+      - key: TZ
+        value: Asia/Seoul
       # auto: ANTHROPIC_API_KEY 가 있으면 LLM 정책, 없으면 규칙 정책
       - key: KGB_POLICY
         value: auto

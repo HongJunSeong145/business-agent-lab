@@ -244,3 +244,30 @@ def test_rule_policy_does_not_repeat_a_blocked_action(ws_all):
             return Decision("recommend", {"items": [{"text": "x", "evidence": []}]}, "고집")
     st = run_agent(ws_all, {"type": "question", "project": "", "text": "아무거나"}, Stubborn())
     assert [s["status"] for s in st.steps] == ["blocked", "ok"] and st.final["type"] == "abstain"
+
+
+def test_tasks_come_out_of_minutes_written_in_other_layouts():
+    """앞으로 올라올 회의록이 데모 양식이라는 보장이 없다: 로마 숫자 없는 안건, '업무 분장' 표(12/10), 글머리 '[홍보국] … (~12/16)'.
+    고치기 전 0/10 → 10/10. 정답은 사람이 읽고 적은 tests/fixtures/minutes_variants/expected.json"""
+    from datetime import date
+    from pathlib import Path
+
+    from kgb.agent.tools import extract_tasks
+    from kgb.agent.workspace import Workspace
+    d = Path(__file__).parents[1] / "fixtures" / "minutes_variants"
+    for name, want in json.loads((d / "expected.json").read_text()).items():
+        ws = Workspace(date(2026, 12, 1), {})
+        ws.add_file(d / name)
+        got = [(t["department"], t["due"], t["title"]) for t in extract_tasks(ws, RunState({"type": "upload", "file": name}), name).data["tasks"]]
+        assert len(got) == len(want), (name, got)
+        for dept, due, word in want:
+            assert any(g[0] == dept and g[1] == due and word in g[2] for g in got), (name, dept, due, got)
+        assert not any("까지" in g[2] or "~" in g[2] for g in got)          # 제목에 기한 표현을 남기지 않음
+
+
+def test_due_dates_in_other_formats_and_new_year():
+    from kgb.ingest.chunk import find_due_dates
+    assert find_due_dates("(~12/16)", 2026, until_only=True) == ["2026-12-16"]
+    assert find_due_dates("1/5까지 제출", 2026, until_only=True, after="2026-12-10") == ["2027-01-05"]   # 12월 회의의 1월 기한
+    assert find_due_dates("12월 22일 행사", 2026, until_only=True) == []                                # 행사일은 기한 아님
+    assert find_due_dates("2026/12/10 작성", 2026) == []                                                # 연도가 붙은 날짜를 12/10 으로 오인 안 함

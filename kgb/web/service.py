@@ -19,7 +19,8 @@ import hashlib
 import os
 import tempfile
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import quote
 
@@ -45,9 +46,13 @@ MAX_BYTES = 10 * 1024 * 1024
 _parsed: dict[str, tuple[ParsedDoc, list[Chunk]]] = {}
 
 
+KST = ZoneInfo("Asia/Seoul")
+
+
 def today() -> date:
+    """오늘 = 한국 날짜 (서버가 UTC 여도 아침 9시 전에 '어제'가 되지 않게). KGB_TODAY 는 평가·테스트에서만 날짜 고정용"""
     v = os.environ.get("KGB_TODAY")
-    return date.fromisoformat(v) if v else date.today()
+    return date.fromisoformat(v) if v else datetime.now(KST).date()
 
 
 def parse_document(doc: Document) -> tuple[ParsedDoc, list[Chunk]]:

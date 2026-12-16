@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field
 
 from kgb.groups import COMMON
+from kgb.ingest.chunk import strip_lead, task_line_dept
 
 from .checks import Finding, check_project
 from .feedback import FeedbackView
@@ -96,17 +97,15 @@ def extract_tasks(ws: Workspace, state: RunState, filename: str) -> ToolResult:
         tasks.append(Task(what, dept, due, "todo", c.project, c.chunk_id))
         covered.add((dept, due))
         _remember(state, c.chunk_id, cite(c, c.text.strip()))
-    # 표에 없는 회의 결정('-> 홍보국은 … 까지')도 할 일로
+    # 표에 없는 회의 결정('-> 홍보국은 … 까지', '- [재정국] … (~12/12)', '사무국: … 12월 19일까지')도 할 일로
     for c in cs:
         if c.part != "결정":
             continue
         for ln in lines_of(c.text):
-            s = ln.lstrip("> ")                      # '-> 홍보국은 …' 줄
-            dept = next((d for d in _DEPTS if s.startswith(d)), None)
+            dept = task_line_dept(ln)
             dues = [d for d in c.due_dates if _mentions_date(ln, d)]
-            if dept and dues and (dept, dues[0]) not in covered and "까지" in ln:
-                title = re.sub("^" + dept + r"[은는이가]?\s*", "", s)
-                tasks.append(Task(title, dept, dues[0], "todo", c.project, c.chunk_id))
+            if dept and dues and (dept, dues[0]) not in covered:
+                tasks.append(Task(task_title(ln, dept), dept, dues[0], "todo", c.project, c.chunk_id))
                 covered.add((dept, dues[0]))
                 _remember(state, c.chunk_id, ln)
     state.extracted = tasks
@@ -116,7 +115,17 @@ def extract_tasks(ws: Workspace, state: RunState, filename: str) -> ToolResult:
 
 def _mentions_date(line: str, iso: str) -> bool:
     mo, d = int(iso[5:7]), int(iso[8:10])
-    return bool(re.search(rf"\b{mo}\s*(?:월|\.)\s*{d}\s*일?", line))
+    return bool(re.search(rf"(?<![\d/.]){mo}\s*(?:월\s*|\.\s*|/){d}(?![\d/])", line))
+
+
+def task_title(line: str, dept: str) -> str:
+    """할 일 줄에서 국서·기한 표현을 떼고 할 일만: '-> 홍보국은 12월 4일(금)까지 간식 설문 게시' → '간식 설문 게시'"""
+    s = strip_lead(line)
+    s = re.sub("^" + dept + r"(?:은|는|이|가|에서)?\s*[:：,]?\s*", "", s)
+    s = re.sub(r"\(?\s*~\s*\d{1,2}\s*(?:월\s*|\.\s*|/)\d{1,2}\s*일?\s*(?:\([월화수목금토일]\))?\s*\)?", " ", s)
+    s = re.sub(r"\d{1,2}\s*(?:월\s*|\.\s*|/)\d{1,2}\s*일?\s*(?:\([월화수목금토일]\))?\s*(?:까지|마감)", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,.")
+    return s or strip_lead(line)
 
 
 def assign_group(ws: Workspace, state: RunState, filename: str) -> ToolResult:

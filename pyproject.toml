@@ -15,6 +15,7 @@ dependencies = [
   "kiwipiepy==0.25.1",   # 평가한 버전으로 고정 (배포에서 0.26 이 설치돼 형태소 결과가 달라질 수 있었음)
   "numpy>=1.26",
   "psycopg[binary]>=3.2",   # 배포 DB(PostgreSQL). 로컬은 SQLite
+  "tzdata>=2024.1",   # 한국 시간(Asia/Seoul): 서버에 시간대 자료가 없어도
   "anthropic>=2.0",   # LLM 정책(선택): 키가 없으면 규칙 정책으로 동작
 ]
 
