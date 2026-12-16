@@ -142,6 +142,8 @@ def add_check_from_run(db: Session, t: TaskRow, run: AgentRun, index: int, who: 
     if not (0 <= index < len(items)):
         raise FormError("없는 추천 항목입니다.")
     it = items[index]
+    if it.get("evidence") and all(e.get("deleted") for e in it["evidence"]):
+        raise FormError("근거 자료가 삭제된 항목은 체크리스트에 넣을 수 없습니다.")
     ev = it["evidence"][0] if it.get("evidence") else None
     if ev:
         ev = {k: ev.get(k) for k in ("file", "location", "quote", "chunk_id")}

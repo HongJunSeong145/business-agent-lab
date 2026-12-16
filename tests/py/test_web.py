@@ -684,7 +684,9 @@ def test_trash_removes_everything_from_the_minutes_and_restore_brings_it_back(cl
     with _db() as db:
         assert db.scalar(select(Document).where(Document.filename == MINUTES)) is None
         assert {t.id for t in db.scalars(select(TaskRow))} == before                 # 원래 업무는 그대로
-        assert [c.text for c in db.scalars(select(ChecklistItem).where(ChecklistItem.task_id == other_id))] == ["직접 적은 항목"]
+        items = {c.text: c.evidence for c in db.scalars(select(ChecklistItem).where(ChecklistItem.task_id == other_id))}
+        assert set(items) == {"회의록 근거 항목", "직접 적은 항목"}                 # 다른 업무의 항목은 남고
+        assert items["회의록 근거 항목"]["file"] == "[삭제된 자료]" and MINUTES not in str(items)   # 근거만 가림
         logs = [a.text for a in db.scalars(select(Activity)) if MINUTES in a.text]
         assert len(logs) == 1 and logs[0].startswith("자료를 휴지통으로 옮김")
         assert db.scalar(select(Trash)).label == MINUTES
@@ -701,6 +703,8 @@ def test_trash_removes_everything_from_the_minutes_and_restore_brings_it_back(cl
         assert len(after[table] - ids) == (2 if table == "kgb2_activity" else 0), table
     with _db() as db:
         assert db.get(Document, did).content == content and db.scalar(select(Trash)) is None
+        ev = db.scalar(select(ChecklistItem).where(ChecklistItem.text == "회의록 근거 항목")).evidence
+        assert ev == {"file": MINUTES, "chunk_id": f"{MINUTES}#7"}                       # 가린 근거도 원래대로
     assert client.get(f"/api/runs/{run_id}").status_code == 200
     assert client.get(f"/docs/{did}").status_code == 200
 
@@ -833,3 +837,105 @@ def test_deleting_a_task_goes_to_the_trash_with_its_notes_and_comes_back(client)
     after = _state()
     assert all(ids <= after[t] for t, ids in full.items())
     assert "업체 연락" in client.get(f"/tasks/{tid}").text
+
+
+
+# ── 삭제 개선 2: 다른 기록은 남기고 인용만 가림 ───────────────────────────────
+RULE = "재정운영세칙_발췌.docx"
+RULE_QUOTE = "모든 지출에는 영수증"
+
+
+def _runs_json():
+    import json
+    from sqlalchemy import select
+    from kgb.web.db import AgentRun
+    with _db() as db:
+        return {r.id: json.dumps([r.trigger, r.final, [(s.args, s.result, s.observation) for s in r.steps]], ensure_ascii=False)
+                for r in db.scalars(select(AgentRun))}
+
+
+def test_other_agent_records_stay_and_only_the_deleted_files_quotes_are_masked(client):
+    from sqlalchemy import select
+    from kgb.web.db import AgentRun, Trash
+    login(client)
+    upload(client, MINUTES)                                          # 다른 자료의 분석 (관찰에 모든 파일 이름이 나옴)
+    client.post("/ask", data={"text": "영수증 증빙은 어떻게 처리해야 해?", "project": ""})
+    before = _runs_json()
+    qid = max(before)
+    assert RULE in before[qid] and RULE_QUOTE in before[qid] and "정산_취업특강.xlsx" in before[qid]
+    items = client.get(f"/api/runs/{qid}").json()["final"]["items"]
+    k = next(i for i, it in enumerate(items) if RULE in it["text"])
+    other = _task_id("음향 리허설")
+    client.post(f"/tasks/{other}/checklist", data={"run_id": qid, "item": k})   # 추천을 체크리스트로 (글에 인용이 그대로 들어감)
+    from kgb.web.db import ChecklistItem
+    with _db() as db:
+        c = db.scalar(select(ChecklistItem).where(ChecklistItem.task_id == other, ChecklistItem.run_id == qid))
+        cid, ctext = c.id, c.text
+    assert RULE_QUOTE in ctext
+    did = _doc_id(RULE)
+    page = client.get(f"/docs/{did}/delete").text
+    assert 'data-testid="plan-masked"' in page and "다른 에이전트 기록 2건" in page
+    client.post(f"/docs/{did}/delete", data={"mode": "trash"})
+    after = _runs_json()
+    assert set(after) == set(before)                                 # 실행은 하나도 지우지 않음
+    for rid, text in after.items():
+        assert RULE not in text and RULE_QUOTE not in text, rid      # 이 자료의 이름·인용은 어디에도 없음
+    assert "정산_취업특강.xlsx" in after[qid] and "[삭제된 자료]" in after[qid]   # 다른 자료의 근거는 그대로
+    run = client.get(f"/api/runs/{qid}").json()
+    masked = [it for it in run["final"]["items"] if all(e.get("deleted") for e in it["evidence"])]
+    assert masked and all(it["text"].startswith("[삭제된 자료]의 내용") for it in masked)
+    page = client.get(f"/runs/{qid}").text
+    assert RULE_QUOTE not in page and "evidence deleted" in page
+    with _db() as db:
+        c = db.get(ChecklistItem, cid)
+        assert c is not None and RULE_QUOTE not in c.text and "[삭제된 자료]" in c.text     # 항목은 남고 인용만 가림
+    assert RULE_QUOTE not in client.get(f"/tasks/{other}").text
+    with _db() as db:
+        tid = db.scalar(select(Trash.id))
+    client.post(f"/trash/{tid}/restore")
+    assert _runs_json() == before                                    # 복구하면 글자 하나까지 원래대로
+    with _db() as db:
+        assert db.get(ChecklistItem, cid).text == ctext
+
+
+def test_pending_proposal_on_a_deleted_basis_stays_marked_for_review(client):
+    from sqlalchemy import select
+    from kgb.web.db import Proposal, TaskRow, Trash
+    login(client)
+    tid = _task_id("푸드트럭·부스 배치도 확정")
+    client.post(f"/tasks/{tid}/help", data={"text": ""})
+    with _db() as db:
+        p = next(p for p in db.scalars(select(Proposal).where(Proposal.status == "pending"))
+                 if p.payload["op"] == "update" and p.payload["task_id"] == f"T{tid}")
+        pid, due, src = p.id, p.payload["due"], p.payload["source_chunk_id"].rsplit("#", 1)[0]
+    page = client.get(f"/docs/{_doc_id(src)}/delete").text
+    assert 'data-testid="plan-stale"' in page
+    client.post(f"/docs/{_doc_id(src)}/delete", data={"mode": "trash", "confirm_name": src})
+    with _db() as db:
+        p = db.get(Proposal, pid)
+        assert p.status == "pending" and p.payload["stale"] == "근거 자료 삭제됨 · 재검토 필요"
+        assert p.payload["source_chunk_id"] == ""
+    page = client.get(f"/tasks/{tid}").text
+    assert 'data-testid="stale"' in page and 'data-testid="masked-rec"' in page     # 가린 추천은 체크리스트로 못 넣음
+    with _db() as db:
+        trash_id = db.scalar(select(Trash.id))
+    client.post(f"/trash/{trash_id}/restore")
+    with _db() as db:
+        assert "stale" not in db.get(Proposal, pid).payload                     # 복구하면 표시도 사라짐
+    client.post(f"/docs/{_doc_id(src)}/delete", data={"mode": "trash", "confirm_name": src})
+    client.post(f"/proposals/{pid}/approve")                                   # 재검토 후 승인은 그대로 가능
+    with _db() as db:
+        assert db.get(TaskRow, tid).due == due
+
+
+def test_personal_data_delete_masks_other_records_permanently(client):
+    from sqlalchemy import select
+    from kgb.web.db import Trash
+    login(client)
+    client.post("/ask", data={"text": "영수증 증빙은 어떻게 처리해야 해?", "project": ""})
+    qid = max(_runs_json())
+    client.post(f"/docs/{_doc_id(RULE)}/delete", data={"mode": "purge", "confirm_name": RULE})
+    text = _runs_json()[qid]
+    assert RULE not in text and RULE_QUOTE not in text
+    with _db() as db:
+        assert db.scalar(select(Trash)) is None                                  # 원래 인용이 어디에도 남지 않음

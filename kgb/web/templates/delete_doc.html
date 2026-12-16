@@ -10,17 +10,23 @@
     <li><strong>자료</strong> {{ doc.filename }} <span class="muted small">({{ TYPE_KO.get(doc.doc_type, doc.doc_type) }})</span></li>
     <li data-testid="plan-tasks"><strong>이 자료에서 나온 업무 {{ plan.tasks | length }}건</strong>{% if plan.tasks %} — 체크리스트·메모·기록까지
       <ul class="sub">{% for t in plan.tasks %}<li>{{ t.title }} <span class="muted small">{{ t.department }}{% if t.due %} · {{ t.due }}{% endif %} · {{ STATUS_KO.get(t.status, t.status) }}</span></li>{% endfor %}</ul>{% endif %}</li>
-    <li data-testid="plan-runs"><strong>이 자료를 근거로 쓴 에이전트 기록 {{ plan.runs | length }}건</strong>{% if plan.pending %} · 승인 대기 제안 {{ plan.pending }}건{% endif %}
-      {% if plan.runs %}<ul class="sub">{% for r in plan.runs %}<li>
-        {% if r.trigger.type == 'upload' %}{{ '이 자료' if r.trigger.file == doc.filename else r.trigger.file }} 올릴 때 분석
+    <li data-testid="plan-runs"><strong>이 자료를 올릴 때의 에이전트 분석 {{ plan.runs | length }}건</strong>{% if plan.pending %} · 그 분석의 승인 대기 제안 {{ plan.pending }}건{% endif %}</li>
+  </ul>
+  <p class="h3 plan-keep">남기고 이 자료의 인용만 <span class="masked">[삭제된 자료]</span>로 가리는 것</p>
+  <ul class="plan-list">
+    <li data-testid="plan-masked"><strong>다른 에이전트 기록 {{ plan.masked_runs | length }}건</strong>{% if plan.masked_runs %} — 답·판단 과정은 그대로, 이 자료의 인용·파일 이름만 가림
+      <ul class="sub">{% for r in plan.masked_runs[:8] %}<li>
+        {% if r.trigger.type == 'upload' %}{{ r.trigger.file }} 올릴 때 분석
         {% elif r.trigger.type == 'task' %}업무 ‘{{ r.trigger.title }}’ 도움 요청{% else %}질문 “{{ (r.trigger.text or '')[:40] }}”{% endif %}
-        <span class="muted small">{{ r.created_at.strftime('%m/%d %H:%M') }}</span></li>{% endfor %}</ul>{% endif %}</li>
-    {% set others = plan.checks | rejectattr('task_id', 'in', plan.tasks | map(attribute='id') | list) | list %}
-    {% if others %}<li data-testid="plan-checks"><strong>다른 업무의 체크리스트 중 이 자료가 근거인 항목 {{ others | length }}개</strong></li>{% endif %}
+        <span class="muted small">{{ r.created_at.strftime('%m/%d %H:%M') }}</span></li>{% endfor %}
+        {% if plan.masked_runs | length > 8 %}<li class="muted small">외 {{ plan.masked_runs | length - 8 }}건</li>{% endif %}</ul>{% endif %}</li>
+    {% if plan.stale %}<li data-testid="plan-stale"><strong>‘재검토 필요’로 남는 승인 대기 제안 {{ plan.stale | length }}건</strong>
+      <ul class="sub">{% for p in plan.stale %}<li>[{{ p.payload.department }}] {{ p.payload.title }}{% if p.payload.due %} <span class="muted small">{{ p.payload.due }}</span>{% endif %}</li>{% endfor %}</ul></li>{% endif %}
+    {% if plan.masked_checks %}<li data-testid="plan-checks"><strong>다른 업무의 체크리스트 중 이 자료가 근거인 항목 {{ plan.masked_checks | length }}개</strong> — 항목은 남고 근거만 가림</li>{% endif %}
     {% if plan.reverts %}<li data-testid="plan-reverts"><strong>원래 기한으로 되돌릴 업무 {{ plan.reverts | length }}건</strong>
       <ul class="sub">{% for t, cur, old in plan.reverts %}<li>{{ t.title }} <span class="muted small">{{ cur }} → {{ old or '기한 없음' }}</span></li>{% endfor %}</ul></li>{% endif %}
   </ul>
-  <p class="muted small">직접 만든 업무와 다른 자료에서 나온 업무는 남습니다.</p>
+  <p class="muted small">직접 만든 업무와 다른 자료에서 나온 업무는 남습니다. 휴지통에서 복구하면 가린 인용도 원래대로 돌아옵니다.</p>
 
   {% if error %}<p class="form-error" role="alert" data-testid="delete-error">{{ error }}</p>{% endif %}
   <form method="post" action="/docs/{{ doc.id }}/delete" class="del-form{{ ' large' if plan.large }}">

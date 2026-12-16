@@ -65,6 +65,9 @@
           <ol class="recs">{% for it in f["items"] %}{% set i = loop.index0 %}
             <li class="rec-item" data-testid="recommendation"><p class="rec" title="{{ it.text }}">{{ it.text | rec_label(it.evidence) }}</p>
               {% for e in it.evidence[:1] %}{{ evidence_card(e, links) }}{% endfor %}
+              {% if it.evidence and it.evidence | selectattr('deleted') | list | length == it.evidence | length %}
+              <p class="muted small" data-testid="masked-rec">근거 자료가 삭제되어 체크리스트에 넣을 수 없습니다.</p>
+              {% else %}
               <div class="rec-actions">
               {% if (x.run.id, it.text | norm) in d.in_checklist %}<span class="pill">체크리스트에 있음</span>
               {% else %}<form method="post" action="/tasks/{{ t.id }}/checklist" class="inline"><input type="hidden" name="run_id" value="{{ x.run.id }}"><input type="hidden" name="item" value="{{ i }}"><button class="btn small" data-testid="to-checklist">+ 체크리스트에 추가</button></form>{% endif %}
@@ -72,6 +75,7 @@
                 {% for k, label in [('done', '이미 했음'), ('irrelevant', '관련 없음')] %}<button type="button" class="chip {{ 'on' if d.feedback.get((x.run.id, i)) == k }}" data-kind="{{ k }}" data-testid="fb-{{ k }}">{{ label }}</button>{% endfor %}
               </span>
               </div>
+              {% endif %}
             </li>{% endfor %}</ol>
           {% if f.dropped_by_feedback %}<p class="muted small" data-testid="dropped-note">이전에 ‘이미 했음’·‘관련 없음’으로 표시한 항목 {{ f.dropped_by_feedback }}개는 다시 넣지 않았습니다.</p>{% endif %}
         {% elif f.type == 'request_missing_info' %}
@@ -80,6 +84,7 @@
         {% for p in x.proposals %}{% set px = p.payload %}
           <div class="proposal" data-testid="proposal"><span class="pill">{{ '새 업무' if px.op == 'add' else '기한 변경' }}</span>
             {{ px.title }}{% if px.due %} → {{ px.due }}{% endif %}
+            {% if px.stale %}<span class="pill warn-pill" data-testid="stale">{{ px.stale }}</span>{% endif %}
             {% if p.status == 'pending' %}
             <form method="post" action="/proposals/{{ p.id }}/approve" class="inline"><input type="hidden" name="next" value="/tasks/{{ t.id }}#a{{ a.id }}"><button class="btn small primary" data-testid="approve">승인</button></form>
             <form method="post" action="/proposals/{{ p.id }}/reject" class="inline"><input type="hidden" name="next" value="/tasks/{{ t.id }}#a{{ a.id }}"><button class="btn small">거절</button></form>

@@ -1,11 +1,12 @@
 """삭제: 자료나 업무를 지우면 그것에서 나온 것까지 함께 정리한다. 휴지통(복구 가능)과 즉시 영구 삭제 두 가지.
 
 하는 일
-  자료 하나 →  그 자료에서 나온 업무(체크리스트·메모·업무 기록까지),
-              그 자료를 근거로 쓴 에이전트 실행(단계·제안·피드백·실행 기록),
-              다른 업무에 들어간 '그 자료 근거' 체크리스트 항목,
-              그 자료를 언급한 시스템 기록(올림·종류 변경 등)을 본 표에서 지우고,
-              그 자료 때문에 승인된 기한 변경은 원래 기한으로 되돌린다.
+  자료 하나 →  지움: 그 자료에서 나온 업무(체크리스트·메모·업무 기록까지), 그 자료를 올릴 때의 에이전트 실행
+              (단계·제안·피드백), 그 자료를 언급한 시스템 기록(올림·종류 변경 등).
+              가림: 다른 에이전트 실행(질문 답·업무 도움·다른 자료 분석)은 남기고, 그 안의 이 자료 인용·파일 이름·
+              근거 위치만 [삭제된 자료]로 바꾼다. 다른 업무 체크리스트의 '이 자료 근거'도 같은 방식.
+              재검토: 이 자료를 근거로 한 승인 대기 제안은 남기고 '근거 자료 삭제됨 · 재검토 필요'로 표시.
+              되돌림: 이 자료 때문에 승인된 기한 변경은 원래 기한으로.
   업무 하나 →  체크리스트·메모·그 업무의 기록·그 업무에 대한 승인 대기 제안을 지운다.
   방식
     trash : 지운 행의 사본과 '바뀐 값(전 → 후)'을 휴지통(kgb2_trash)에 보관. TRASH_DAYS 뒤 자동 영구 삭제, 그 전에 복구 가능.
@@ -35,6 +36,10 @@ MODELS = [Document, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistI
 BY_TABLE = {m.__tablename__: m for m in MODELS}
 
 
+MASK = "[삭제된 자료]"
+STALE = "근거 자료 삭제됨 · 재검토 필요"
+
+
 class DeleteError(ValueError):
     pass
 
@@ -47,6 +52,11 @@ class Plan:
     checks: list[ChecklistItem] = field(default_factory=list)   # 지울 체크리스트 항목
     activity: list[Activity] = field(default_factory=list)
     reverts: list[tuple[TaskRow, str | None, str | None]] = field(default_factory=list)   # (업무, 지금 기한, 되돌릴 기한)
+    masked_runs: list[AgentRun] = field(default_factory=list)   # 남기고 인용만 가릴 실행
+    stale: list[Proposal] = field(default_factory=list)         # 남기고 '재검토 필요'로 표시할 대기 제안
+    masked_props: list[Proposal] = field(default_factory=list)  # 이미 결정된 제안 — 근거만 가림
+    masked_checks: list[ChecklistItem] = field(default_factory=list)
+    masked_activity: list[Activity] = field(default_factory=list)
 
     @property
     def pending(self) -> int:
@@ -63,7 +73,8 @@ class Plan:
 
     def summary(self) -> dict:
         return {"tasks": len(self.tasks), "runs": len(self.runs), "checks": len(self.checks),
-                "pending": self.pending, "reverts": len(self.reverts)}
+                "pending": self.pending, "reverts": len(self.reverts), "masked": len(self.masked_runs),
+                "stale": len(self.stale)}
 
 
 # ── 찾기 ─────────────────────────────────────────────────────────────────────
@@ -89,30 +100,120 @@ def _task_ref(p: Proposal) -> int | None:
     return int(tid.lstrip("T")) if tid.lstrip("T").isdigit() else None
 
 
+def _own_run(r: AgentRun, name: str) -> bool:
+    return (r.trigger or {}).get("type") == "upload" and (r.trigger or {}).get("file") == name
+
+
+def _cites(ev: dict, name: str) -> bool:
+    return isinstance(ev, dict) and (ev.get("file") == name or _from_doc(ev.get("chunk_id"), name))
+
+
 def doc_plan(db: Session, doc: Document) -> Plan:
     name = doc.filename
     hit = _mentions(name)
     plan = Plan()
     plan.tasks = [t for t in db.scalars(select(TaskRow).order_by(TaskRow.due)) if _from_doc(t.source, name)]
     task_ids = {t.id for t in plan.tasks}
-    plan.runs = [r for r in db.scalars(select(AgentRun).order_by(AgentRun.id)) if hit(_run_text(r))]
+    for r in db.scalars(select(AgentRun).order_by(AgentRun.id)):
+        if _own_run(r, name):
+            plan.runs.append(r)                          # 이 자료를 올릴 때의 분석 → 지움
+        elif hit(_run_text(r)):
+            plan.masked_runs.append(r)                   # 다른 실행 → 남기고 인용만 가림
     run_ids = {r.id for r in plan.runs}
     for p in db.scalars(select(Proposal)):
         d = p.payload or {}
-        if p.run_id in run_ids or _from_doc(d.get("source_chunk_id"), name) or (p.status == "pending" and _task_ref(p) in task_ids):
+        if p.run_id in run_ids or (p.status == "pending" and _task_ref(p) in task_ids):
             plan.proposals.append(p)
+        elif _from_doc(d.get("source_chunk_id"), name):
+            (plan.stale if p.status == "pending" else plan.masked_props).append(p)
             # 이 자료 때문에 승인된 기한 변경 → 지금도 그 기한이면 원래 기한으로
             t = db.get(TaskRow, _task_ref(p)) if d.get("op") == "update" and p.status == "approved" else None
-            if t and t.id not in task_ids and "prev_due" in d and t.due == d.get("due") and _from_doc(d.get("source_chunk_id"), name):
+            if t and t.id not in task_ids and "prev_due" in d and t.due == d.get("due"):
                 plan.reverts.append((t, t.due, d["prev_due"]))
     for c in db.scalars(select(ChecklistItem)):
-        ev = c.evidence or {}
-        if c.task_id in task_ids or c.run_id in run_ids or ev.get("file") == name or _from_doc(ev.get("chunk_id"), name):
+        if c.task_id in task_ids:
             plan.checks.append(c)
+        elif c.run_id in run_ids or _cites(c.evidence or {}, name):
+            plan.masked_checks.append(c)
+    masked_ids = {r.id for r in plan.masked_runs}
     for a in db.scalars(select(Activity)):
-        if a.task_id in task_ids or a.run_id in run_ids or (a.kind != "comment" and hit(a.text)):
+        if a.task_id in task_ids or a.run_id in run_ids:
             plan.activity.append(a)
+        elif a.kind != "comment" and hit(a.text):
+            (plan.masked_activity if a.run_id in masked_ids else plan.activity).append(a)
     return plan
+
+
+# ── 가리기 ───────────────────────────────────────────────────────────────────
+def _quotes(obj, name: str, out: set[str]) -> set[str]:
+    """실행 기록 안에서 이 자료를 근거로 든 인용문을 모은다"""
+    if isinstance(obj, dict):
+        if _cites(obj, name) and isinstance(obj.get("quote"), str) and obj["quote"].strip():
+            out.add(obj["quote"])
+        for v in obj.values():
+            _quotes(v, name, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _quotes(v, name, out)
+    return out
+
+
+class _Scrub:
+    """이 자료의 인용문·파일 이름·근거 위치를 [삭제된 자료]로 바꾼다. 다른 자료의 근거와 나머지 글은 그대로"""
+
+    def __init__(self, name: str, quotes: set[str]):
+        self.name = name
+        self.chunk = re.compile(re.escape(name) + r"#\d+")
+        self.file = re.compile(r"(?<![\w.\-])" + re.escape(name) + r"(?![\w.\-])")
+        self.quotes = sorted((q for q in quotes if len(q) >= 4), key=len, reverse=True)   # 긴 것부터 (짧은 것이 긴 것을 깨지 않게)
+
+    def text(self, s):
+        if not isinstance(s, str):
+            return s
+        for q in self.quotes:
+            s = s.replace(q, MASK)
+        return self.file.sub(MASK, self.chunk.sub(MASK, s))
+
+    def __call__(self, obj):
+        if isinstance(obj, list):
+            return [self(v) for v in obj]
+        if isinstance(obj, dict):
+            if _cites(obj, self.name) and ("quote" in obj or "file" in obj):
+                ev = {k: self(v) for k, v in obj.items()}
+                ev.update(file=MASK, chunk_id="", location="", quote=MASK, block_ids=[], page=None, deleted=True)
+                return {k: v for k, v in ev.items() if k in obj or k in ("file", "quote", "deleted")}
+            out = {k: self(v) for k, v in obj.items()}
+            if _from_doc(obj.get("source_chunk_id"), self.name):
+                out.update(source_chunk_id="", stale=STALE)
+            if isinstance(obj.get("evidence"), list) and obj["evidence"] and all(_cites(e, self.name) for e in obj["evidence"]):
+                out["text"] = f"{MASK}의 내용 — 근거 자료가 삭제되어 가렸습니다"   # 그 자료만 근거인 항목은 글 전체가 인용
+            return out
+        return self.text(obj)
+
+
+def _mask(plan: Plan, name: str, patches: "_Patches") -> None:
+    quotes: set[str] = set()
+    for r in plan.masked_runs:
+        _quotes(r.final, name, quotes)
+        for st in r.steps:
+            _quotes(st.args, name, quotes)
+    for c in plan.masked_checks:
+        _quotes(c.evidence or {}, name, quotes)
+    scrub = _Scrub(name, quotes)
+    for r in plan.masked_runs:
+        patches.set(r, trigger=scrub(r.trigger), final=scrub(r.final))
+        for st in r.steps:
+            patches.set(st, args=scrub(st.args), result=scrub.text(st.result), observation=scrub.text(st.observation))
+    for p in plan.stale:
+        patches.set(p, payload=scrub(p.payload))
+    for p in plan.masked_props:
+        patches.set(p, payload={k: v for k, v in scrub(p.payload).items() if k != "stale"})
+    own = {r.id for r in plan.runs}
+    for c in plan.masked_checks:
+        patches.set(c, text=scrub.text(c.text), evidence=scrub(c.evidence) if c.evidence else c.evidence,
+                    run_id=None if c.run_id in own else c.run_id)
+    for a in plan.masked_activity:
+        patches.set(a, text=scrub.text(a.text))
 
 
 def task_plan(db: Session, t: TaskRow) -> Plan:
@@ -189,11 +290,15 @@ def delete_document(db: Session, doc: Document, who: str, mode: str = "trash") -
     patches = _Patches()
     for t, _, old in plan.reverts:
         patches.set(t, due=old)
+    _mask(plan, name, patches)
+    db.flush()
     snaps = _remove(db, plan, extra=[doc])
     from . import service              # 순환 import 피함
     service.forget_parsed(name)
     s = plan.summary()
     counts = f"업무 {s['tasks']}건 · 에이전트 기록 {s['runs']}건 · 기한 되돌림 {s['reverts']}건"
+    if s["masked"]:
+        counts += f" · 다른 기록 {s['masked']}건은 인용만 가림"
     tr = None
     if mode == "trash":
         tr = _keep(db, "doc", name, who, plan, snaps, patches, content)

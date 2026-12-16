@@ -456,3 +456,8 @@ select.mini { width: auto; padding: 3px 28px 3px 10px; font-size: 12px; border-r
   background: var(--card); box-shadow: var(--shadow); border-left: 4px solid var(--accent); }
 .trash-link { font-weight: 400; margin-left: 8px; }
 .trash-row { align-items: center !important; }
+.plan-keep { margin: 16px 0 8px; font-size: 15px; }
+.masked, .evidence.deleted .ev-file, .evidence.deleted .ev-quote { color: var(--muted); font-style: italic; }
+.evidence.deleted { opacity: .75; }
+.proposal { flex-wrap: wrap; row-gap: 6px; }
+.proposal > span.warn-pill { flex: 0 0 auto; min-width: auto; }

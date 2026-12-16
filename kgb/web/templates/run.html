@@ -17,11 +17,13 @@
       <li class="card rec-item" data-testid="recommendation">
         <p class="rec">{{ it.text }}</p>
         {% for e in it.evidence %}{{ evidence_card(e, links) }}{% endfor %}
+        {% if not (it.evidence and it.evidence | selectattr('deleted') | list | length == it.evidence | length) %}
         <div class="fb" data-run="{{ run.id }}" data-item="{{ i }}">
           {% for k, label in [('up', '👍 도움됨'), ('down', '👎 아님'), ('done', '이미 했음'), ('irrelevant', '관련 없음')] %}
           <button type="button" class="chip {{ 'on' if feedback.get(i) == k }}" data-kind="{{ k }}" data-testid="fb-{{ k }}">{{ label }}</button>
           {% endfor %}
         </div>
+        {% endif %}
       </li>
     {% endfor %}
     </ol>
@@ -45,6 +47,7 @@
     <li class="proposal" data-testid="proposal">
       <span class="pill">{{ '추가' if d.op == 'add' else '기한 변경' }}</span>
       <span>[{{ d.department }}] {{ d.title }}{% if d.due %} · {{ d.due }}{% endif %}</span>
+      {% if d.stale %}<span class="pill warn-pill" data-testid="stale">{{ d.stale }}</span>{% endif %}
       {% if p.status == 'pending' %}
       <form method="post" action="/proposals/{{ p.id }}/approve"><button class="btn small primary" data-testid="approve">승인</button></form>
       <form method="post" action="/proposals/{{ p.id }}/reject"><button class="btn small">거절</button></form>
