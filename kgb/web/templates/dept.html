@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% from "macros.html" import trigger_label, final_badge, bar, activity, proposal_row, new_task_form %}
+{% block title %}{{ d.dept }} · KGB_Agent{% endblock %}
+{% block body %}
+<p class="muted small"><a href="/depts">← 국서</a>
+  {% for n in depts %}{% if n != d.dept %} · <a href="/depts/{{ n | urlencode }}">{{ n }}</a>{% endif %}{% endfor %}</p>
+<h1 class="h1">{{ d.dept }} <span class="muted small">남은 업무 {{ d.open }}건 · {{ d.today.strftime('%m/%d') }} 기준</span></h1>
+{% if status %}<p class="row wrap" data-testid="dept-progress">{{ bar(status.pct) }}
+  <span class="muted small">진행 중 {{ status.doing }} · 완료 {{ status.done }}/{{ status.total }}{% if status.overdue %} · <span class="warn">지연 {{ status.overdue }}</span>{% endif %}</span></p>{% endif %}
+{{ new_task_form(d.dept, open=True, label='+ ' ~ d.dept ~ ' 업무 직접 추가') }}
+
+{% if d.pending %}
+<section>
+  <h2 class="h2">승인 대기 제안 <span class="pill warn-pill">{{ d.pending | length }}</span></h2>
+  <ul class="list">
+    {% for p in d.pending %}{{ proposal_row(p, '/depts/' ~ (d.dept | urlencode)) }}{% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% for project, stages in d.groups.items() %}
+<section data-testid="dept-project">
+  <h2 class="h2">{{ project }}</h2>
+  <div class="stages">
+    {% for s in d.stages %}
+    <div class="stage {{ 'empty' if not stages[s] }}">
+      <h3 class="h3 muted">{{ s }}</h3>
+      {% for x in stages[s] %}{% set t = x.t %}
+      <div class="task-wrap">
+      <form method="post" action="/tasks/{{ t.id }}/delete" class="task-del" onsubmit="return confirm('‘{{ t.title }}’ 업무를 휴지통으로 옮길까요? 30일 안에 복구할 수 있습니다.')">
+        <button class="link small" aria-label="{{ t.title }} 삭제" title="삭제(휴지통)" data-testid="dept-task-delete">삭제</button></form>
+      <a class="card task-link {{ x.state }} {{ 'is-done' if t.status == 'done' }}" href="/tasks/{{ t.id }}" data-testid="task-link">
+        <span>{{ t.title }}</span>
+        <span class="muted small">{% if t.due %}{{ t.due[5:].replace('-', '/') }}{% endif %}
+          · {{ {'todo': '할 일', 'doing': '진행 중', 'done': '완료'}[t.status] }}
+          {% if x.state == 'overdue' %}<span class="warn">· 기한 지남</span>{% elif x.state == 'soon' %}· 이번 주{% endif %}
+          {% if t.assignee %}· {{ t.assignee }}{% endif %}</span>
+        <span class="row">{{ bar(x.progress.pct) }}</span>
+        {% set ds = d.deliverables.get(t.id, []) %}{% if ds %}<span class="muted small" data-testid="dept-deliv">작업물 {{ ds | length }}{% set ok = ds | selectattr('status', 'equalto', 'approved') | list | length %}{% if ok %} · 완료 확인 {{ ok }}{% endif %}</span>{% endif %}
+      </a>
+      </div>
+      {% else %}<p class="muted small">—</p>{% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% else %}
+<p class="muted">맡은 업무가 없습니다.</p>
+{% endfor %}
+
+<section>
+  <h2 class="h2">{{ d.dept }} 소식</h2>
+  <ul class="list feed" data-testid="dept-feed">{% for a in feed %}{{ activity(a) }}{% else %}<li class="muted">아직 소식이 없습니다.</li>{% endfor %}</ul>
+</section>
+
+{% if d.runs %}
+<section>
+  <h2 class="h2">이 국서 업무에서 부른 에이전트</h2>
+  <ul class="list">
+    {% for r in d.runs %}
+    <li><a href="/runs/{{ r.id }}">{{ trigger_label(r.trigger) }}</a>
+      <span class="muted small">{{ r.created_at.strftime('%m/%d %H:%M') }}</span> {{ final_badge(r.final) }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

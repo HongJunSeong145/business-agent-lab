@@ -1,0 +1,111 @@
+{% macro evidence_card(e, links) -%}
+<div class="evidence{{ ' deleted' if e.deleted }}">
+  <div class="ev-head">
+    <span class="ev-file">{{ e.file }}</span>
+    <span class="ev-loc">{{ e.location }}</span>
+  </div>
+  <blockquote class="ev-quote">{{ e.quote }}</blockquote>
+  {% if e.file in links %}
+  <a class="ev-open" data-testid="evidence-link" href="/docs/{{ links[e.file] }}?chunk={{ e.chunk_id | urlencode }}&q={{ e.quote | urlencode }}#hl">원문에서 보기 →</a>
+  {% elif e.chunk_id.startswith('board:') %}
+  <a class="ev-open" href="/board">업무 보드에서 보기 →</a>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{% macro trigger_label(t) -%}
+{% if t.type == 'upload' %}업로드 · {{ t.file }}{% elif t.type == 'task' %}업무 · [{{ t.department }}] {{ t.title }}{% if t.text %} · “{{ t.text }}”{% endif %}{% else %}질문{% if t.project %} · {{ t.project }}{% endif %} · “{{ t.text }}”{% endif %}
+{%- endmacro %}
+
+{% macro final_badge(f) -%}
+<span class="badge b-{{ f.type }}">{{ ACTION_KO[f.type] }}</span>
+{%- endmacro %}
+
+{% macro bar(pct, label=True) -%}
+<span class="pbar" title="진행률 {{ pct }}%"><span style="width: {{ pct }}%"></span></span>{% if label %}<span class="pct">{{ pct }}%</span>{% endif %}
+{%- endmacro %}
+
+{% macro task_row(r, show_dept=True) -%}{% set t = r.t %}
+<li class="trow g-{{ r.group }}" data-testid="task-row">
+  <span class="due-chip">{{ r.due_label }}</span>
+  <span class="tmain">
+    <a href="/tasks/{{ t.id }}">{{ t.title }}</a>
+    <span class="muted small">{% if show_dept %}{{ t.department }}{% endif %}{% if t.project %} · {{ t.project }}{% endif %}{% if t.assignee %} · 담당 {{ t.assignee }}{% endif %}
+      {% if r.last %} · {{ r.last.actor }} {{ r.last.created_at | ago }}{% endif %}</span>
+  </span>
+  <span class="tprog">{{ bar(r.progress.pct) }}{% if r.progress.total %}<span class="muted small">{{ r.progress.done }}/{{ r.progress.total }}</span>{% endif %}</span>
+</li>
+{%- endmacro %}
+
+{% macro proposal_row(p, next) -%}{% set x = p.payload %}
+<li class="proposal" data-testid="pending-proposal"><span class="pill">{{ '새 업무' if x.op == 'add' else '기한 변경' }}</span>
+  <span>[{{ x.department }}] {{ x.title }}{% if x.due %} · {{ x.due }}{% endif %}</span>
+  {% if x.stale %}<span class="pill warn-pill" data-testid="stale">{{ x.stale }}</span>{% endif %}
+  {% if p.same and p.same > 1 %}<span class="muted small" title="여러 번의 실행이 같은 제안을 냈습니다. 승인·거절하면 모두 함께 처리됩니다">×{{ p.same }}</span>{% endif %}
+  <a class="small" href="/runs/{{ p.run_id }}">근거</a>
+  <form method="post" action="/proposals/{{ p.id }}/approve"><input type="hidden" name="next" value="{{ next }}"><button class="btn small primary">승인</button></form>
+  <form method="post" action="/proposals/{{ p.id }}/reject"><input type="hidden" name="next" value="{{ next }}"><button class="btn small">거절</button></form>
+</li>
+{%- endmacro %}
+
+{% macro activity(a, with_task=True) -%}
+<li class="act k-{{ a.kind }}" id="a{{ a.id }}">
+  <span class="who">{{ a.actor }}</span>
+  <span class="what">{% if with_task and a.task_id %}<a href="/tasks/{{ a.task_id }}#a{{ a.id }}">{{ a.text }}</a>{% elif a.run_id %}<a href="/runs/{{ a.run_id }}">{{ a.text }}</a>{% else %}{{ a.text }}{% endif %}</span>
+  <span class="muted small nowrap">{% if a.department %}{{ a.department }} · {% endif %}{{ a.created_at | ago }}</span>
+</li>
+{%- endmacro %}
+
+{% macro new_task_form(dept=None, open=False, label='+ 새 업무') -%}
+<details class="card new-task" {{ 'open' if open }}>
+  <summary>{{ label }}</summary>
+  <form method="post" action="/tasks" class="tform" data-testid="new-task">
+    <label class="wide">업무<input name="title" required maxlength="120" placeholder="예: 부스 배치도 최종본 공유"></label>
+    <label>국서<select name="department">{% for n in TEAMS %}<option {{ 'selected' if n == dept }}>{{ n }}</option>{% endfor %}</select></label>
+    <label>사업<select name="project"><option value="">공통·사업 미정</option>{% for k in PROJECTS %}<option>{{ k }}</option>{% endfor %}</select></label>
+    <label>기한<input type="date" name="due"></label>
+    <label>담당<input name="assignee" maxlength="40" placeholder="이름"></label>
+    <button class="btn primary">만들기</button>
+  </form>
+</details>
+{%- endmacro %}
+
+
+{% macro ring(pct) -%}{% set c = 113.1 %}
+<svg class="ring" viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="18" fill="none" stroke-width="6"/>
+  <circle class="val" cx="22" cy="22" r="18" fill="none" stroke-width="6" stroke-dasharray="{{ '%.1f' | format(c * pct / 100) }} {{ c }}"/></svg>
+{%- endmacro %}
+
+
+{% macro cards_view(cards, name) -%}
+<div class="cardnews" data-testid="cardnews">
+  {% for c in cards %}
+  <figure class="cn-card {{ 'cover' if loop.first }}" data-card='{{ c | tojson }}' data-no="{{ loop.index }}" data-total="{{ cards | length }}" data-testid="cn-card">
+    <span class="cn-no">{{ loop.index }} / {{ cards | length }}</span>
+    <h4>{{ c.title }}</h4>
+    {% for l in c.lines %}<p>{{ l }}</p>{% endfor %}
+    <span class="cn-foot">석원경상관 학생회</span>
+  </figure>
+  {% endfor %}
+</div>
+<button type="button" class="btn small" data-cn-png="{{ name }}" data-testid="cn-png">카드 이미지로 받기 (PNG {{ cards | length }}장)</button>
+{%- endmacro %}
+
+{% macro draft_view(f, run_id, links, delivered=None) -%}
+<div class="draft" data-testid="draft">
+  <div class="row wrap draft-head"><span class="pill">{{ f.kind }}</span><b class="grow">{{ f.title }}</b>
+    <button type="button" class="btn small" data-copy="draft-{{ run_id }}" data-testid="draft-copy">복사</button>
+    <a class="btn small" href="/runs/{{ run_id }}/draft.docx" data-testid="draft-docx">Word로 받기</a>
+    {% if delivered %}<a class="btn small" href="/deliverables/{{ delivered }}" data-testid="draft-delivered">작업물 보기</a>
+    {% else %}<form method="post" action="/runs/{{ run_id }}/deliver" class="inline"><button class="btn small primary" data-testid="draft-deliver">업무에 작업물로 올리기</button></form>{% endif %}</div>
+  {% if f.cards %}{{ cards_view(f.cards, f.title) }}{% endif %}
+  <pre class="draft-body" id="draft-{{ run_id }}" data-testid="draft-body">{% if f.cards %}{% for c in f.cards %}[{{ loop.index }}장] {{ c.title }}
+{% for l in c.lines %}{{ l }}
+{% endfor %}
+{% endfor %}{% endif %}{{ f.body }}</pre>
+  {% if f.missing %}<div class="draft-missing" data-testid="draft-missing"><b class="small">확인 필요</b>
+    <ul class="small">{% for m in f.missing %}<li>{{ m }}</li>{% endfor %}</ul></div>{% endif %}
+  {% if f.evidence %}<details class="small"><summary>근거 {{ f.evidence | length }}건</summary>
+    {% for e in f.evidence %}{{ evidence_card(e, links) }}{% endfor %}</details>{% endif %}
+</div>
+{%- endmacro %}

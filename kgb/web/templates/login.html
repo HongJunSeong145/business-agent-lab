@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}로그인 · KGB_Agent{% endblock %}
+{% block bodyclass %}login-page{% endblock %}
+{% block body %}
+<div class="login card">
+  <img class="app-icon" src="/static/icon-192.png" alt="">
+  <h1 class="h1">KGB_Agent</h1>
+  <p class="muted small">고려대 세종 글로벌비즈니스대학 학생회 업무 도우미</p>
+  {% if error %}<p class="warn small">아이디 또는 비밀번호가 맞지 않습니다.</p>{% endif %}
+  <form method="post" action="/login">
+    <label>아이디<input name="username" autocomplete="username" required data-testid="username"></label>
+    <label>비밀번호<input name="password" type="password" autocomplete="current-password" required data-testid="password"></label>
+    <button class="btn primary" data-testid="login">로그인</button>
+  </form>
+</div>
+<p class="login-foot">고려대학교 세종캠퍼스 글로벌비즈니스대학 학생회</p>
+{% endblock %}

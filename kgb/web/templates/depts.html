@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}국서별 업무 · KGB_Agent{% endblock %}
+{% from "macros.html" import bar %}
+{% block body %}
+<h1 class="h1">국서별 업무 공간</h1>
+<div class="grid" data-testid="dept-list">
+  {% for d in depts %}
+  <a class="card project dept-card" href="/depts/{{ d.name | urlencode }}" data-testid="dept-{{ d.name }}">
+    <strong>{{ d.name }}</strong>
+    {% if status.get(d.name) %}<span class="row">{{ bar(status[d.name].pct) }}</span>{% endif %}
+    <span class="muted small">진행 중 {{ d.open }} · 완료 {{ d.done }}</span>
+    <span class="small">{% if d.overdue %}<span class="pill warn-pill">기한 지남 {{ d.overdue }}</span>{% endif %}
+      {% if d.soon %}<span class="pill">7일 안 마감 {{ d.soon }}</span>{% endif %}
+      {% if not d.overdue and not d.soon %}<span class="muted">급한 업무 없음</span>{% endif %}</span>
+  </a>
+  {% endfor %}
+</div>
+{% endblock %}

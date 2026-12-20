@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}작업물 · KGB_Agent{% endblock %}
+{% block body %}
+<h1 class="h1">작업물</h1>
+<ul class="list deliv-list" data-testid="deliverables-all">
+  {% for x in items %}{% set t = tasks.get(x.task_id) %}
+  <li><a href="/deliverables/{{ x.id }}" class="grow"><span class="pill">{{ x.kind }}</span> {{ x.title }}</a>
+    <span class="muted small">{% if t %}{{ t.department }} · {{ t.title }}{% endif %}</span>
+    <span class="pill st-{{ x.status }}">{{ DELIV_STATUS[x.status] }}</span>
+    <span class="muted small">{{ x.updated_at | ago }}</span></li>
+  {% else %}<li class="muted">아직 없습니다. 업무 화면에서 에이전트 초안을 올리거나 직접 쓰세요.</li>{% endfor %}
+</ul>
+{% endblock %}

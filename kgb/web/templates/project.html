@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{{ f.key }} · 사업 폴더 · KGB_Agent{% endblock %}
+{% macro doc_row(d) -%}
+<li class="doc-row" data-testid="folder-doc">
+  <a class="doc-name" href="/docs/{{ d.id }}">{{ d.filename }}</a>
+  <span class="muted small">{{ d.doc_date or d.uploaded_at.strftime('%Y-%m-%d') }}{% if d.uploaded_by %} · {{ d.uploaded_by }}{% endif %}</span>
+  <span class="doc-acts">
+    <form method="post" action="/docs/{{ d.id }}/type" class="inline">
+      <select name="doc_type" onchange="this.form.submit()" aria-label="종류" class="mini">{% for k, v in TYPE_KO.items() %}<option value="{{ k }}" {{ 'selected' if d.doc_type == k }}>{{ v }}</option>{% endfor %}</select>
+    </form>
+    <form method="post" action="/docs/{{ d.id }}/project" class="inline">
+      <select name="project" onchange="this.form.submit()" aria-label="사업" class="mini">
+        {% if not d.project %}<option value="" selected>{{ UNASSIGNED }}</option>{% endif %}
+        {% for k in PROJECTS %}<option value="{{ k }}" {{ 'selected' if d.project == k }}>{{ k }}</option>{% endfor %}
+        {% if d.project in ARCHIVED %}<option value="{{ d.project }}" selected>{{ d.project }} (보관)</option>{% endif %}
+        <option value="{{ COMMON }}" {{ 'selected' if d.project == COMMON }}>{{ COMMON }}</option>
+      </select>
+    </form>
+    <a class="small" href="/docs/{{ d.id }}/raw">내려받기</a>
+    <a class="small warn" href="/docs/{{ d.id }}/delete" data-testid="folder-doc-delete">삭제</a>
+  </span>
+</li>
+{%- endmacro %}
+{% block body %}
+<p class="crumbs"><a href="/docs">‹ 자료</a></p>
+<h1 class="h1">{{ f.key }} <span class="muted small">자료 {{ f.count }}개{% if f.tasks %} · 남은 업무 {{ f.open }}건{% endif %}</span></h1>
+{% if f.key == COMMON %}<p class="muted small">세칙·회칙처럼 모든 사업에 적용되는 자료입니다.</p>
+{% elif f.key == UNASSIGNED %}<p class="muted small">사업을 정하지 않은 자료입니다.</p>{% endif %}
+
+{% if f.archived %}
+<div class="card notice archived-banner" data-testid="archived-banner">
+  <span><strong>보관한 사업</strong> <span class="muted small">{{ f.archived.archived_at.strftime('%Y-%m-%d') }}{% if f.archived.archived_by %} · {{ f.archived.archived_by }}{% endif %} — 홈·선택 칸·폴더 목록에서 내려 두었습니다. 자료·업무·기록은 그대로입니다.</span></span>
+  <form method="post" action="/projects/{{ f.key | urlencode }}/archive" class="inline"><input type="hidden" name="on" value="0"><button class="btn small" data-testid="unarchive">보관 풀기</button></form>
+</div>
+{% else %}
+<form method="post" action="/upload" enctype="multipart/form-data" class="card upload-inline" data-busy="올리는 중…" data-testid="folder-upload">
+  <input type="file" name="file" required accept="{{ ACCEPT }}" aria-label="올릴 파일">
+  {% if f.key != UNASSIGNED %}<input type="hidden" name="project" value="{{ f.key }}">{% endif %}
+  <button class="btn primary">이 폴더에 올리기</button>
+</form>
+{% endif %}
+{% if added %}<p class="small" data-testid="folder-added">보관했습니다. 종류나 사업이 틀렸으면 아래에서 바꾸세요.</p>{% endif %}
+
+<div class="folder" data-testid="folder">
+{% for t, label, docs in f.groups %}
+  {% if docs or t in ('plan', 'budget', 'manual', 'promo', 'settlement') %}
+  <section class="folder-sec" data-testid="folder-{{ t }}">
+    <h2 class="h3">{{ label }} <span class="muted">{{ docs | length }}</span></h2>
+    {% if docs %}<ul class="list">{% for d in docs %}{{ doc_row(d) }}{% endfor %}</ul>
+    {% else %}<p class="muted small empty-sec">아직 없습니다.</p>{% endif %}
+  </section>
+  {% endif %}
+{% endfor %}
+</div>
+
+{% if f.tasks %}
+<section>
+  <h2 class="h2">이 사업의 업무</h2>
+  <ul class="list">{% for t in f.tasks %}
+    <li><span class="due {{ 'warn' if t.status != 'done' and t.due and t.due < f.today.isoformat() }}">{{ t.due[5:].replace('-', '/') if t.due else '—' }}</span>
+      <a href="/tasks/{{ t.id }}" class="grow {{ 'muted' if t.status == 'done' }}">{{ t.title }}</a>
+      <span class="muted small">{{ t.department }} · {{ STATUS_KO[t.status] }}</span></li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if f.key in PROJECTS %}
+<details class="card archive-box" data-testid="archive-box">
+  <summary class="muted small">끝난 사업이면 보관하기</summary>
+  <p class="small">보관하면 홈의 사업 진행·선택 칸·폴더 목록에서 내려갑니다. 지우는 것이 아니라서 자료·업무·기록은 그대로이고, 언제든 풀 수 있습니다.
+    {% if f.open %}<br><strong class="warn">남은 업무 {{ f.open }}건</strong>은 보드에 그대로 남습니다 — 끝났으면 먼저 ‘완료’로 바꾸세요.{% endif %}</p>
+  <form method="post" action="/projects/{{ f.key | urlencode }}/archive"><input type="hidden" name="on" value="1"><button class="btn small" data-testid="archive">사업 보관</button></form>
+</details>
+{% endif %}
+{% endblock %}

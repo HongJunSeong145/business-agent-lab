@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% from "macros.html" import trigger_label, final_badge %}
+{% block title %}작업 기록 · KGB_Agent{% endblock %}
+{% block body %}
+<h1 class="h1">에이전트 작업 기록</h1>
+<ul class="list">
+  {% for r in runs %}
+  <li><a href="/runs/{{ r.id }}">#{{ r.id }} {{ trigger_label(r.trigger) }}</a>
+    <span class="muted small">{{ r.created_at.strftime('%m/%d %H:%M') }} · {{ r.user }} ·
+      {% for s in r.steps %}{{ ACTION_KO.get(s.action, s.action) }}{% if s.status == 'blocked' %}(차단){% endif %}{% if not loop.last %} → {% endif %}{% endfor %}</span>
+    {{ final_badge(r.final) }}</li>
+  {% else %}<li class="muted">기록 없음</li>{% endfor %}
+</ul>
+{% endblock %}

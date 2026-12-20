@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{{ doc.filename }} · KGB_Agent{% endblock %}
+{% block body %}
+<p class="crumbs"><a href="/docs">‹ 자료</a> · <a href="/projects/{{ (doc.project or UNASSIGNED) | urlencode }}">{{ doc.project or UNASSIGNED }} 폴더</a></p>
+<h1 class="h1">{{ doc.filename }}</h1>
+<p class="muted small">{{ TYPE_KO.get(doc.doc_type, doc.doc_type) }} · {{ doc.doc_date or '날짜 없음' }} · 사업 {{ doc.project or '미배정' }} · <a href="/docs/{{ doc.id }}/raw">원본 내려받기</a> · <a class="warn" href="/docs/{{ doc.id }}/delete" data-testid="doc-delete">삭제</a></p>
+{% if same %}<p class="toast" role="status">올린 파일이 지금 버전과 같아 새 버전을 만들지 않았습니다.</p>{% endif %}
+<details class="card versions" id="versions" data-testid="versions" {{ 'open' if versions or verr }}>
+  <summary><strong>버전</strong> <span class="muted small">지금 v{{ current }}{% if versions %} · 이전 버전 {{ versions | length }}개{% endif %} · 새 버전을 올리면 지금 내용은 이전 버전으로 남습니다</span></summary>
+  <form method="post" action="/docs/{{ doc.id }}/version" enctype="multipart/form-data" class="row" data-busy="새 버전을 읽는 중…" data-testid="version-upload">
+    <input type="file" name="file" required {% if '.' in doc.filename %}accept=".{{ doc.filename.rsplit('.', 1)[-1] | lower }}"{% endif %} aria-label="새 버전 파일">
+    <button class="btn small primary">새 버전 올리기</button>
+    <span class="muted small">{% if readable %}에이전트가 새 내용으로 다시 읽고, 보드에 없는 업무만 제안합니다.{% endif %}</span>
+  </form>
+  {% if verr %}<p class="form-error" role="alert">영구 삭제 비밀번호가 맞지 않습니다.</p>{% endif %}
+  {% if versions %}
+  <ul class="list version-list">
+    {% for v in versions %}
+    <li data-testid="version-item"><span class="grow"><b>v{{ v.version }}</b> <span class="muted small">{{ v.uploaded_at.strftime('%m/%d %H:%M') if v.uploaded_at else '' }}{% if v.uploaded_by %} · {{ v.uploaded_by }}{% endif %} 올림 · {{ v.replaced_at.strftime('%m/%d %H:%M') }}에 바뀜</span></span>
+      <a class="small" href="/docs/{{ doc.id }}/versions/{{ v.id }}/raw">내려받기</a>
+      <form method="post" action="/docs/{{ doc.id }}/versions/{{ v.id }}/restore" class="inline" onsubmit="return confirm('v{{ v.version }}을(를) 지금 버전으로 되돌릴까요? 지금 내용은 이전 버전으로 남습니다.')"><button class="btn small" data-testid="version-restore">이 버전으로 되돌리기</button></form>
+      <details class="purge-now"><summary class="link small warn">영구 삭제</summary>
+        <form method="post" action="/docs/{{ doc.id }}/versions/{{ v.id }}/delete" onsubmit="return confirm('v{{ v.version }}을(를) 영구 삭제할까요? 복구할 수 없습니다.')">
+          <input type="password" name="password" required placeholder="{{ purge_label() }}" aria-label="{{ purge_label() }}">
+          <button class="btn small danger" data-testid="version-delete">영구 삭제</button></form></details>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</details>
+{% if chunk %}<p class="card notice small" data-testid="source-location">근거 위치: <strong>{{ chunk.location_label() }}</strong>{% if quote %} — “{{ quote }}”{% endif %}</p>{% endif %}
+{% if not readable %}
+<div class="card" data-testid="stored-file">
+  {% if image %}<img class="preview" src="/docs/{{ doc.id }}/raw?inline=1" alt="{{ doc.filename }}">
+  {% else %}<p class="muted">미리보기를 지원하지 않는 형식입니다. 내려받아 여세요.</p>{% endif %}
+  <p class="muted small">보관만 하는 자료입니다(에이전트가 읽지 않음). <a href="/docs/{{ doc.id }}/raw">내려받기</a></p>
+</div>
+{% else %}
+<article class="source" data-testid="source">
+  {% set ns = namespace(page=None, first=True) %}
+  {% for b in parsed.blocks %}
+    {% if b.page and b.page != ns.page %}{% set ns.page = b.page %}<div class="pagemark">{{ b.page }}쪽</div>{% endif %}
+    {% set on = b.index in marked %}
+    <div class="blk k-{{ b.kind }}{{ ' hl' if on }}" id="{{ 'hl' if on and ns.first else 'b' ~ b.index }}"{% if on %} data-testid="highlight"{% endif %}>
+      {%- if b.sheet %}<span class="muted small">{{ b.sheet }}{% if b.row %} {{ b.row }}행{% endif %} </span>{% endif -%}
+      {{ b.text }}
+    </div>
+    {% if on %}{% set ns.first = False %}{% endif %}
+  {% endfor %}
+</article>
+{% endif %}
+{% endblock %}

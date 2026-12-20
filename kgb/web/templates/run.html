@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% from "macros.html" import evidence_card, trigger_label, final_badge, draft_view %}
+{% block title %}실행 #{{ run.id }} · KGB_Agent{% endblock %}
+{% block body %}
+{% set f = run.final %}
+<p class="muted small">{% if run.trigger.type == 'task' and run.trigger.task_id %}<a href="/tasks/{{ run.trigger.task_id[1:] }}" data-testid="back-to-task">← 업무로 돌아가기</a>{% else %}<a href="/">← 홈</a>{% endif %} · 실행 #{{ run.id }} · {{ run.created_at.strftime('%Y-%m-%d %H:%M') }} · 기준일 {{ run.today }} ·
+  정책 {{ 'Claude' if run.policy == 'llm' else '규칙 기반' }}</p>
+<h1 class="h1">{{ trigger_label(run.trigger) }}</h1>
+
+<div class="layout">
+<section class="result" data-testid="result">
+  {% if type_hint %}
+  <form method="post" action="/docs/{{ type_hint.doc_id }}/type" class="card notice small row wrap" data-testid="type-hint">
+    <span class="grow">에이전트 판단: <b>{{ type_hint.filename }}</b>은(는) <b>{{ TYPE_KO.get(type_hint.doc_type, type_hint.doc_type) }}</b>로 보입니다 (지금 {{ TYPE_KO.get(type_hint.was, type_hint.was) }}).</span>
+    <input type="hidden" name="doc_type" value="{{ type_hint.doc_type }}">
+    <button class="btn small">{{ TYPE_KO.get(type_hint.doc_type, type_hint.doc_type) }}(으)로 바꾸기</button>
+  </form>
+  {% endif %}
+  {% if f.llm_error %}<p class="card notice small" data-testid="llm-fallback">{{ f.llm_error }}</p>{% endif %}
+  {% if f.summary %}
+  <h2 class="h2">회의 요약</h2>
+  <div class="card meeting-summary" data-testid="meeting-summary">
+    {% for kind in ['결정', '미정', '다음 회의', '보고'] %}{% set rows = f.summary | selectattr('kind', 'equalto', kind) | list %}{% if rows %}
+    <p class="h3">{{ kind }}</p>
+    <ul class="list">{% for x in rows %}<li data-testid="summary-item"><details><summary>{{ x.text }}</summary>{% for e in x.evidence %}{{ evidence_card(e, links) }}{% endfor %}</details></li>{% endfor %}</ul>
+    {% endif %}{% endfor %}
+  </div>
+  {% endif %}
+  <h2 class="h2">결과 {{ final_badge(f) }}</h2>
+  {% if f.type == 'recommend' %}
+    <ol class="recs">
+    {% for it in f["items"] %}
+      {% set i = loop.index0 %}
+      <li class="card rec-item" data-testid="recommendation">
+        <p class="rec">{{ it.text }}</p>
+        {% for e in it.evidence %}{{ evidence_card(e, links) }}{% endfor %}
+        {% if not (it.evidence and it.evidence | selectattr('deleted') | list | length == it.evidence | length) %}
+        <div class="fb" data-run="{{ run.id }}" data-item="{{ i }}">
+          {% for k, label in [('up', '👍 도움됨'), ('down', '👎 아님'), ('done', '이미 했음'), ('irrelevant', '관련 없음')] %}
+          <button type="button" class="chip {{ 'on' if feedback.get(i) == k }}" data-kind="{{ k }}" data-testid="fb-{{ k }}">{{ label }}</button>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </li>
+    {% endfor %}
+    </ol>
+    {% if f.judged %}<p class="muted small" data-testid="llm-judged">{{ f.judged }}</p>{% endif %}
+    {% if f.dropped_by_feedback %}<p class="muted small" data-testid="dropped-note">이전에 ‘이미 했음’·‘관련 없음’으로 표시한 항목 {{ f.dropped_by_feedback }}개는 다시 넣지 않았습니다.</p>{% endif %}
+  {% elif f.type == 'draft' %}
+    <div class="card">{{ draft_view(f, run.id, links, delivered) }}</div>
+  {% elif f.type == 'request_missing_info' %}
+    <div class="card notice">
+      <p>{{ f.message }}</p>
+      <p class="h3">필요한 자료</p>
+      <ul>{% for m in f.missing %}<li>{{ m }}</li>{% endfor %}</ul>
+      {% if f.related %}<p class="h3">관련 기록</p>{% for e in f.related %}{{ evidence_card(e, links) }}{% endfor %}{% endif %}
+    </div>
+  {% else %}
+    <div class="card notice"><p>{{ f.message }}</p></div>
+  {% endif %}
+
+  {% if proposals %}
+  <h2 class="h2" id="proposals">보드 변경 제안 <span class="muted small">승인해야 반영</span></h2>
+  <ul class="list">
+    {% for p in proposals %}
+    {% set d = p.payload %}
+    <li class="proposal" data-testid="proposal">
+      <span class="pill">{{ '추가' if d.op == 'add' else '기한 변경' }}</span>
+      <span>[{{ d.department }}] {{ d.title }}{% if d.due %} · {{ d.due }}{% endif %}</span>
+      {% if d.stale %}<span class="pill warn-pill" data-testid="stale">{{ d.stale }}</span>{% endif %}
+      {% if p.status == 'pending' %}
+      <form method="post" action="/proposals/{{ p.id }}/approve"><button class="btn small primary" data-testid="approve">승인</button></form>
+      <form method="post" action="/proposals/{{ p.id }}/reject"><button class="btn small">거절</button></form>
+      {% else %}<span class="muted small">{{ '승인됨' if p.status == 'approved' else '거절됨' }} ({{ p.decided_by }})</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<aside class="trace card" data-testid="agent-log">
+  <h2 class="h3">에이전트 작업 기록</h2>
+  <ol class="steps">
+    {% for s in run.steps %}
+    <li class="step s-{{ s.status }}">
+      <div class="row between"><strong>{{ s.step }}. {{ ACTION_KO.get(s.action, s.action) }}</strong>
+        <span class="muted small">{{ {'ok': '실행', 'blocked': '차단됨', 'forced': '종료'}[s.status] }}{% if s.ms %} · {{ '%.0f' | format(s.ms) }}ms{% endif %}</span></div>
+      <div class="small"><span class="muted">이유</span> {{ s.reason }}</div>
+      <div class="small"><span class="muted">결과</span> {{ s.result }}</div>
+      {% if s.observation %}<details class="small"><summary class="muted">관찰 보기</summary><pre>{{ s.observation }}</pre></details>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+</aside>
+</div>
+{% endblock %}

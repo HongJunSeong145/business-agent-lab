@@ -1,9 +1,11 @@
 # Render Blueprint — GitHub 저장소를 연결하면 웹 서비스 + PostgreSQL 이 한 번에 만들어집니다 (ADR-019).
-# 사용법: docs/DEPLOY.md 참고. 요금·플랜 이름은 Render 요금표에서 최신 정보를 확인하세요.
+# 사용법: project1/docs/DEPLOY.md 참고. 요금·플랜 이름은 Render 요금표에서 최신 정보를 확인하세요.
 services:
   - type: web
     name: kgb-agent
     runtime: node
+    # Project 1 코드는 project1/ 폴더에 있다 (2026-12-14 이동)
+    rootDir: project1
     # free 플랜은 일정 시간 미사용 시 잠들었다가 첫 접속 때 깨어납니다(수십 초 지연).
     plan: free
     region: singapore
@@ -48,6 +50,47 @@ services:
         value: "true"
       # 데모 계정(예: promotion.member@demo.kgb.invalid)으로 로그인해 국원 화면을 보려면 비밀번호 입력(10자 이상, 선택)
       - key: SEED_DEMO_PASSWORD
+        sync: false
+
+  # ── KGB_Agent 2.0 (Python, 저장소 루트). Project 1 과 같은 무료 PostgreSQL 을 쓰되 표 이름은 kgb2_ 로 시작해 겹치지 않는다.
+  # free 인스턴스 메모리(512MB)에서 kiwipiepy 형태소 분석기가 넉넉하지 않을 수 있다 → 배포 후 /healthz 와 업로드 1회로 확인.
+  - type: web
+    name: kgb-agent-2
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install .
+    # 시작 시: 계정 보장(비밀번호는 KGB_ADMIN_PASSWORD, 있는 계정은 유지) → 서버. 데모 자료는 넣지 않는다(사용자가 올린 자료만).
+    # --reset-once: 처음 배포 때 넣었던 데모 자료를 한 번만 걷어 낸다(같은 표시로는 다시 지우지 않음, 연락처는 유지)
+    startCommand: python -m kgb.web.seed --reset-once clean-20261216 && uvicorn kgb.web.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: kgb-db
+          property: connectionString
+      - key: KGB_SECRET_KEY
+        generateValue: true
+      - key: KGB_SECURE_COOKIE
+        value: "1"
+      # 날짜·시각은 한국 시간 ('오늘'·D-day·기한 지남). KGB_TODAY 는 넣지 않는다 = 실제 오늘 (평가·테스트만 날짜를 고정)
+      - key: TZ
+        value: Asia/Seoul
+      # auto: ANTHROPIC_API_KEY 가 있으면 LLM 정책, 없으면 규칙 정책
+      - key: KGB_POLICY
+        value: auto
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: KGB_ADMIN_USER
+        value: council
+      # 대시보드에서 직접 입력 (저장소에 커밋하지 않음)
+      - key: KGB_ADMIN_PASSWORD
+        sync: false
+      # (선택) 영구 삭제 비밀번호 — 임원만 알게. 없으면 로그인 비밀번호를 다시 입력
+      - key: KGB_PURGE_PASSWORD
         sync: false
 
 databases:
