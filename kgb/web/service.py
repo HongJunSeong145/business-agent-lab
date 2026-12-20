@@ -586,3 +586,50 @@ def calendar_data(db: Session, month: str | None = None, dept: str | None = None
              for wk in calendar.Calendar(firstweekday=0).monthdatescalendar(first.year, first.month)]
     return {"today": t0, "first": first, "prev": _shift(first, -1), "next": _shift(first, 1), "weeks": weeks,
             "by_day": by_day, "days": sorted(by_day.items()), "dept": dept, "depts": DEPTS}
+
+
+def draft_docx(final: dict) -> bytes:
+    """에이전트 초안(final type=draft)을 Word 로: # 제목, - 글머리, | 표 | 를 살리고 끝에 근거·확인 필요를 붙인다"""
+    import io
+    import re as _re
+    from docx import Document as Docx
+    d = Docx()
+    d.add_heading(final.get("title") or "초안", level=1)
+    rows: list[list[str]] = []
+
+    def flush():
+        body = [r for r in rows if not all(_re.fullmatch(r":?-{2,}:?", c.strip()) for c in r)]
+        if body:
+            t = d.add_table(rows=len(body), cols=max(len(r) for r in body))
+            t.style = "Table Grid"
+            for i, r in enumerate(body):
+                for j, c in enumerate(r):
+                    t.cell(i, j).text = c.strip()
+        rows.clear()
+
+    for line in (final.get("body") or "").splitlines():
+        s = line.rstrip()
+        if s.strip().startswith("|"):
+            rows.append(s.strip().strip("|").split("|"))
+            continue
+        flush()
+        m = _re.match(r"(#{1,3})\s+(.*)", s)
+        if m:
+            d.add_heading(m.group(2), level=min(len(m.group(1)) + 1, 3))
+        elif _re.match(r"\s*[-*•]\s+", s):
+            d.add_paragraph(_re.sub(r"^\s*[-*•]\s+", "", s), style="List Bullet")
+        elif s:
+            d.add_paragraph(s.replace("**", ""))
+    flush()
+    if final.get("missing"):
+        d.add_heading("확인 필요", level=2)
+        for m in final["missing"]:
+            d.add_paragraph(m, style="List Bullet")
+    if final.get("evidence"):
+        d.add_heading("근거 (원문)", level=2)
+        for e in final["evidence"]:
+            d.add_paragraph(f"{e.get('file')} · {e.get('location')}: \u201c{e.get('quote')}\u201d", style="List Bullet")
+    d.add_paragraph("KGB_Agent 에이전트 초안 — 사람이 검토한 뒤 사용하세요.")
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()

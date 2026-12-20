@@ -25,7 +25,7 @@
 <p class="crumbs"><a href="/docs">‹ 자료</a></p>
 <h1 class="h1">{{ f.key }} <span class="muted small">자료 {{ f.count }}개{% if f.tasks %} · 남은 업무 {{ f.open }}건{% endif %}</span></h1>
 {% if f.key == COMMON %}<p class="muted small">세칙·회칙처럼 모든 사업에 적용되는 자료입니다.</p>
-{% elif f.key == UNASSIGNED %}<p class="muted small">어느 사업인지 아직 정하지 않은 자료입니다. 오른쪽에서 사업을 고르면 그 사업 폴더로 옮겨집니다.</p>{% endif %}
+{% elif f.key == UNASSIGNED %}<p class="muted small">사업을 정하지 않은 자료입니다.</p>{% endif %}
 
 {% if f.archived %}
 <div class="card notice archived-banner" data-testid="archived-banner">
@@ -37,7 +37,6 @@
   <input type="file" name="file" required accept="{{ ACCEPT }}" aria-label="올릴 파일">
   {% if f.key != UNASSIGNED %}<input type="hidden" name="project" value="{{ f.key }}">{% endif %}
   <button class="btn primary">이 폴더에 올리기</button>
-  <span class="muted small">기획안·예산서·집행 매뉴얼·정산서는 에이전트가 읽고 점검합니다. 포스터·카드뉴스(PNG·JPG)·발표 자료(PPTX)는 보관만 합니다.</span>
 </form>
 {% endif %}
 {% if added %}<p class="small" data-testid="folder-added">보관했습니다. 종류나 사업이 틀렸으면 아래에서 바꾸세요.</p>{% endif %}

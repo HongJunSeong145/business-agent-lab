@@ -412,3 +412,63 @@ def test_a_tool_call_cut_off_at_the_token_limit_is_not_run(ws_all):
     st = run_agent(ws_all, {"type": "question", "project": "", "text": "x"}, ClaudePolicy(client=client))
     assert [s["action"] for s in st.steps] == ["abstain"]          # 잘린 호출은 실행하지 않고 다시 묻는다
     assert "잘렸습니다" in json.dumps(client.sent[1], ensure_ascii=False)
+
+
+# ── 업무 제작 요청 (write_draft) ──
+M14 = "제14차_정기회의록_20261117.docx"
+
+
+def _make_ws():
+    from kgb.agent.checks import task_source
+    ws = build_workspace("2026-11-18", ["*"], [{"title": "간식 나눔 카드뉴스 게시", "department": "홍보국", "due": "2026-12-02", "project": "간식나눔"}])
+    t = ws.board[0]
+    src = task_source(ws.retriever.index, ws.chunks, t)
+    day = next(c for c in ws.file_chunks(M14) if "12월 9일(수) 12:00" in c.text)
+    return ws, t, src, day
+
+
+def test_claude_writes_a_grounded_draft_and_a_made_up_number_is_blocked():
+    ws, t, src, day = _make_ws()
+    good = ("# 기말고사 간식 나눔 '꿀잠 키트'\n시험 기간, 학생회가 간식을 준비했어요!\n"
+            "- 일시: 12월 9일(수) 12:00부터 소진 시까지\n- 장소: 데모관 1층 로비\n- 수량: 120인분 (1인 1개, 학생증 확인)\n"
+            "- 문의: [확인 필요: 문의 창구]")
+    ev = [{"chunk_id": src[0], "quote": src[1]}, {"chunk_id": day.chunk_id, "quote": "12월 9일(수) 12:00부터 소진 시까지 데모관 1층 로비에서 간식 키트 배부"}]
+    client = FakeClient([
+        ("read_document", {"filename": M14, "reason": "업무가 나온 회의록을 먼저 읽음"}),
+        ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스 문구", "body": good.replace("120인분", "150인분, 1인 3,000원"),
+                         "evidence": ev, "missing": [], "reason": "초안"}),                          # 원문에 없는 숫자 → 차단
+        ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스 문구", "body": good, "evidence": ev,
+                         "missing": ["문의 창구"], "reason": "숫자를 원문 값으로 고침"}),
+    ])
+    st = run_agent(ws, {"type": "task", "task_id": t.id, "text": "카드뉴스 문구 만들어 줘", "mode": "make"}, ClaudePolicy(client=client))
+    assert [s["status"] for s in st.steps] == ["ok", "blocked", "ok"]
+    assert "150" in st.steps[1]["result"] and "3,000" in st.steps[1]["result"] and "[확인 필요" in st.steps[1]["result"]
+    f = st.final
+    assert f["type"] == "draft" and f["kind"] == "카드뉴스 문구" and "120인분" in f["body"] and f["missing"] == ["문의 창구"]
+    assert {e["file"] for e in f["evidence"]} == {M14}
+    assert "제작 요청" in client.sent[0][0]["content"][0]["text"]          # 관찰에 제작 요청임을 알렸다
+
+
+def test_draft_needs_a_make_request_and_real_quotes():
+    ws, t, src, day = _make_ws()
+    st = RunState({"type": "task", "task_id": t.id, "text": "카드뉴스 문구 만들어 줘", "mode": "make"}, brain="llm")
+    st.seen[src[0]] = src[1]
+    args = {"title": "x", "kind": "카드뉴스 문구", "body": "간식 나눔", "missing": []}
+    assert check("write_draft", {**args, "evidence": []}, st, ws).startswith("초안이 기대는 원문 근거가 없음")
+    assert "원문에 없음" in check("write_draft", {**args, "evidence": [{"chunk_id": src[0], "quote": "학생회비 2만 원 인상"}]}, st, ws)
+    assert "확인한 자료가 아님" in check("write_draft", {**args, "evidence": [{"chunk_id": day.chunk_id, "quote": "간식 키트 배부"}]}, st, ws)
+    assert check("write_draft", {**args, "evidence": [{"chunk_id": src[0], "quote": src[1]}]}, st, ws) is None
+    st.trigger = {"type": "task", "task_id": t.id, "text": "근거 알려 줘"}                     # 제작 요청이 아니면 초안 금지
+    assert "제작 요청에서만" in check("write_draft", {**args, "evidence": [{"chunk_id": src[0], "quote": src[1]}]}, st, ws)
+
+
+def test_rule_policy_says_plainly_it_cannot_write_a_draft():
+    ws, t, _, _ = _make_ws()
+    st = run_agent(ws, {"type": "task", "task_id": t.id, "text": "", "mode": "make"}, RulePolicy())
+    assert st.final["type"] == "abstain" and "Claude 연결" in st.final["message"] and len(st.steps) == 1
+
+
+def test_list_numbers_are_not_treated_as_invented_values():
+    from kgb.agent.tools import invented_numbers
+    body = "1. 개강총회\n10. 기타(직접 입력)\n문항 11) 자유 의견\n참가비 15,000원\n[확인 필요: 상금 25만원]"
+    assert invented_numbers(body, {"1"}) == ["15,000"]

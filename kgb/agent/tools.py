@@ -23,7 +23,7 @@ from .feedback import FeedbackView
 from .evidence import SUFFICIENT_MIN, TOP_K, Evidence, Sufficiency, cite, judge, lines_of, quote_in_chunk, score_hits
 from .workspace import Task, Workspace
 
-TERMINAL = ("recommend", "request_missing_info", "abstain")
+TERMINAL = ("recommend", "write_draft", "request_missing_info", "abstain")
 
 
 @dataclass
@@ -315,6 +315,48 @@ def recommend(ws: Workspace, state: RunState, items: list[dict], summary: list[d
     return ToolResult(f"추천 {len(out)}건" + (f" (이전 피드백으로 뺀 항목 {n}개)" if n else ""), {"items": out, "dropped_by_feedback": n})
 
 
+DRAFT_KINDS = ("공지문", "카드뉴스 문구", "설문 문항", "기획안 초안", "보고서 초안", "예결산 표", "메일", "진행표·명단 양식", "기타")
+TODO_MARK = "[확인 필요"                                          # 원문에 없는 값은 지어내지 않고 이 표시로 비운다
+
+
+def is_make(trigger: dict) -> bool:
+    """업무 화면에서 '만들어 달라'고 한 요청인가 (그때만 초안을 쓴다)"""
+    return trigger.get("type") == "task" and trigger.get("mode") == "make"
+
+
+def source_numbers(ws: Workspace, state: RunState) -> set[str]:
+    """초안에 써도 되는 숫자: 이번 작업에서 본 원문, 업무(제목·기한), 요청 문구, 오늘 날짜에 나온 숫자"""
+    texts = [ws.chunk(cid).text for cid in state.seen if not cid.startswith("board:") and ws.chunk(cid)]
+    t = state.trigger
+    task = ws.task(t.get("task_id", "")) if t.get("task_id") else None
+    texts += [t.get("text") or "", t.get("title") or "", ws.today.isoformat()]
+    if task:
+        texts += [task.title, task.due or ""]
+    return {n.replace(",", "").lstrip("0") or "0" for n in re.findall(r"\d[\d,]*", " ".join(texts))}
+
+
+def invented_numbers(body: str, allowed: set[str]) -> list[str]:
+    """초안 본문의 두 자리 이상 숫자 중 근거 어디에도 없는 것 (금액·인원·날짜를 지어냈는지). [확인 필요 …] 안은 보지 않는다"""
+    plain = re.sub(r"\[확인 필요[^\]]*\]", " ", body)
+    plain = re.sub(r"(?m)^\s*(?:문항\s*)?\d{1,2}[.)]\s", " ", plain)          # 목록 번호(1. 2) 10.)는 값이 아님
+    out = []
+    for n in re.findall(r"\d[\d,]*", plain):
+        k = n.replace(",", "").lstrip("0") or "0"
+        if len(k) >= 2 and k not in allowed and n not in out:
+            out.append(n)
+    return out
+
+
+def write_draft(ws: Workspace, state: RunState, title: str, kind: str, body: str, evidence: list[dict],
+                missing: list[str]) -> ToolResult:
+    """업무에 필요한 결과물(공지문·카드뉴스 문구·설문 문항·보고서 초안 등)의 초안. 사람이 검토해 쓴다"""
+    cards = [evidence_card(ws, e["chunk_id"], e["quote"]) for e in evidence]
+    state.final = {"type": "draft", "title": title.strip(), "kind": kind, "body": body.strip(), "evidence": cards,
+                   "missing": [m for m in missing if m.strip()], "proposals": state.proposals}
+    return ToolResult(f"초안 작성: {kind} '{title.strip()}' (근거 {len(cards)}건, 확인 필요 {len(state.final['missing'])}건)",
+                      {"title": title, "kind": kind, "chars": len(body)})
+
+
 def request_missing_info(ws: Workspace, state: RunState, missing: list[str], message: str) -> ToolResult:
     related = [evidence_card(ws, e.chunk.chunk_id, e.quote) for e in (state.sufficiency.pending if state.sufficiency else [])]
     state.final = {"type": "request_missing_info", "missing": missing, "message": message, "related": related}
@@ -334,6 +376,7 @@ RUNNERS = {
     "check_consistency": lambda ws, st, a: check_consistency(ws, st, a["project"]),
     "update_task_board": lambda ws, st, a: update_task_board(ws, st, a["changes"]),
     "recommend": lambda ws, st, a: recommend(ws, st, a["items"], a.get("summary") or []),
+    "write_draft": lambda ws, st, a: write_draft(ws, st, a["title"], a["kind"], a["body"], a["evidence"], a.get("missing") or []),
     "request_missing_info": lambda ws, st, a: request_missing_info(ws, st, a["missing"], a["message"]),
     "abstain": lambda ws, st, a: abstain(ws, st, a["message"]),
 }
@@ -382,6 +425,14 @@ TOOL_DEFS = [
                                                                  "text": {"type": "string", "description": "한 문장 요약"},
                                                                  "chunk_id": {"type": "string"},
                                                                  "quote": {"type": "string", "description": "그 조각 원문에서 그대로 옮긴 문장"}}}}}),
+    _tool("write_draft", "업무 제작 요청일 때만: 그 업무의 결과물 초안(공지문·카드뉴스 문구·설문 문항·기획안/보고서 초안·예결산 표·메일 등)을 "
+          "바로 쓸 수 있게 완성해 낸다. 금액·날짜·인원·장소·이름은 원문에 있는 것만 쓰고, 없으면 '[확인 필요: 무엇]'으로 비운다. "
+          "evidence 에 초안이 기대는 원문(업무가 나온 곳 포함)을, missing 에 사람이 채워야 할 것을 적는다. 작업을 끝낸다.",
+          {"title": {"type": "string", "description": "결과물 제목"},
+           "kind": {"type": "string", "enum": list(DRAFT_KINDS)},
+           "body": {"type": "string", "description": "결과물 본문 전체 (마크다운 가능, 표는 | 로)"},
+           "evidence": _EVID,
+           "missing": {"type": "array", "items": {"type": "string"}, "description": "원문에 없어 [확인 필요]로 비운 것"}}),
     _tool("request_missing_info", "자료에 아직 없거나 정해지지 않아 답할 수 없을 때, 무엇이 필요한지 구체적으로 요청한다. 작업을 끝낸다.",
           {"missing": {"type": "array", "items": {"type": "string"}}, "message": {"type": "string"}}),
     _tool("abstain", "자료에 근거가 없어 답하지 않는다(일반론으로 채우지 않음). 작업을 끝낸다.", {"message": {"type": "string"}}),

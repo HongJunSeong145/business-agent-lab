@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "macros.html" import evidence_card, final_badge, bar %}
+{% from "macros.html" import evidence_card, final_badge, bar, draft_view %}
 {% set t = d.t %}
 {% block title %}{{ t.title }} · KGB_Agent{% endblock %}
 {% block body %}
@@ -21,7 +21,10 @@
   <span class="k">진행률</span><span class="row" data-testid="task-progress">{{ bar(d.progress.pct) }}
     <span class="muted small">{% if d.progress.total %}체크리스트 {{ d.progress.done }}/{{ d.progress.total }}{% else %}체크리스트 없음 — 상태 기준{% endif %}</span></span>
 </div>
-<details class="edit-task"><summary class="small">업무 수정·삭제</summary>
+<div class="row wrap task-actions">
+<form method="post" action="/tasks/{{ t.id }}/delete" class="inline" onsubmit="return confirm('이 업무를 휴지통으로 옮길까요? 30일 안에 복구할 수 있습니다.')"><button class="btn small" data-testid="task-delete">업무 삭제</button></form>
+</div>
+<details class="edit-task"><summary class="small">업무 수정</summary>
   <form method="post" action="/tasks/{{ t.id }}/edit" class="tform" data-testid="task-edit">
     <label class="wide">업무<input name="title" required maxlength="120" value="{{ t.title }}"></label>
     <label>국서<select name="department">{% for n in TEAMS %}<option {{ 'selected' if n == t.department }}>{{ n }}</option>{% endfor %}</select></label>
@@ -30,13 +33,12 @@
     <label>담당<input name="assignee" maxlength="40" value="{{ t.assignee or '' }}"></label>
     <button class="btn primary">저장</button>
   </form>
-  <form method="post" action="/tasks/{{ t.id }}/delete" onsubmit="return confirm('이 업무를 휴지통으로 옮길까요? 체크리스트·메모·기록과 이 업무에 대한 승인 대기 제안도 함께 옮겨지고, 30일 안에 휴지통에서 복구할 수 있습니다.')"><button class="link small warn" data-testid="task-delete">업무 지우기</button></form>
 </details>
 
 <div class="layout">
 <div>
 <section id="checklist">
-  <h2 class="h2">체크리스트 <span class="muted small">체크한 만큼 진행률이 오르고, 모두 끝나면 완료로 바뀝니다</span></h2>
+  <h2 class="h2">체크리스트</h2>
   <ul class="list checklist" data-testid="checklist">
     {% for c in d.checklist %}
     <li class="{{ 'done' if c.done }}" data-testid="check-item">
@@ -49,11 +51,10 @@
     <li><form method="post" action="/tasks/{{ t.id }}/checklist" class="row grow" data-testid="check-add">
       <input name="text" required maxlength="300" placeholder="할 일 추가 (예: 견적서 3곳 비교표 만들기)"><button class="btn small">추가</button></form></li>
   </ul>
-  <p class="muted small">에이전트 답의 항목을 ‘체크리스트에 추가’하면 근거(원문 위치)와 함께 들어옵니다.</p>
 </section>
 
 <section id="history">
-  <h2 class="h2">변경 이력 <span class="muted small">기한·담당·국서가 바뀐 기록 — 되돌리기도 이력에 남습니다</span></h2>
+  <h2 class="h2">변경 이력</h2>
   {% if changes %}
   <ul class="list history" data-testid="history">
     {% for c in changes %}
@@ -71,7 +72,7 @@
 </section>
 
 <section id="thread">
-  <h2 class="h2">스레드 <span class="muted small">진행 메모와 에이전트 답 — 모든 국서가 봅니다</span></h2>
+  <h2 class="h2">스레드</h2>
   <ol class="thread" data-testid="thread">
   {% for x in d.thread %}{% set a = x.a %}
     <li class="msg k-{{ a.kind }}" id="a{{ a.id }}">
@@ -96,9 +97,10 @@
               {% endif %}
             </li>{% endfor %}</ol>
           {% if f.dropped_by_feedback %}<p class="muted small" data-testid="dropped-note">이전에 ‘이미 했음’·‘관련 없음’으로 표시한 항목 {{ f.dropped_by_feedback }}개는 다시 넣지 않았습니다.</p>{% endif %}
+        {% elif f.type == 'draft' %}{{ draft_view(f, x.run.id, links) }}
         {% elif f.type == 'request_missing_info' %}
           <p>{{ f.message }}</p><ul>{% for m in f.missing %}<li>{{ m }}</li>{% endfor %}</ul>
-        {% else %}<p>{{ f.message }}</p><p class="muted small">근거가 없는 일반론으로 빈칸을 채우지 않습니다.</p>{% endif %}
+        {% else %}<p>{{ f.message }}</p>{% endif %}
         {% for p in x.proposals %}{% set px = p.payload %}
           <div class="proposal" data-testid="proposal"><span class="pill">{{ '새 업무' if px.op == 'add' else '기한 변경' }}</span>
             {{ px.title }}{% if px.due %} → {{ px.due }}{% endif %}
@@ -112,14 +114,14 @@
       </div>
       {% else %}<p class="msg-text">{{ a.text }}{% if x.run_act %} · <a class="small" href="#a{{ x.run_act }}">제안한 에이전트 답 보기</a>{% elif x.run %} · <a class="small" href="/runs/{{ x.run.id }}">판단 과정</a>{% endif %}</p>{% endif %}
     </li>
-  {% else %}<li class="muted small">아직 기록이 없습니다. 진행 상황을 메모로 남기거나 에이전트에게 물어보세요.</li>{% endfor %}
+  {% else %}<li class="muted small">아직 기록이 없습니다.</li>{% endfor %}
   </ol>
   <form method="post" action="/tasks/{{ t.id }}/help" class="card composer" data-busy="에이전트가 근거를 찾는 중…" data-testid="task-help">
-    <textarea name="text" rows="2" maxlength="2000" placeholder="진행 메모(예: 견적 2곳 받음) 또는 에이전트에게 물을 것(예: 견적은 몇 군데 받아야 해?)" data-testid="task-help-input"></textarea>
+    <textarea name="text" rows="2" maxlength="2000" placeholder="예: 카드뉴스 문구 만들어 줘 · 설문 선택지 짜 줘 · 견적은 몇 곳 받아야 해?" data-testid="task-help-input"></textarea>
     <div class="row wrap">
-      <button class="btn primary" data-testid="task-help-submit" title="비워 두고 누르면 이 업무 전체에 필요한 근거·주의점·참고 자료">에이전트에게 묻기</button>
+      <button class="btn primary" name="mode" value="make" data-busy="에이전트가 만드는 중…" data-testid="task-make-submit" title="비워 두면 이 업무의 결과물을 알아서 만듭니다">에이전트에게 만들어 달라기</button>
+      <button class="btn" data-testid="task-help-submit" title="비워 두면 이 업무에 필요한 근거·주의점·참고 자료">근거 묻기</button>
       <button class="btn" formaction="/tasks/{{ t.id }}/comment" data-testid="task-comment-submit">메모 남기기</button>
-      <span class="muted small">비워 두고 ‘에이전트에게 묻기’ → 이 업무에 필요한 근거·기한·규정·참고 자료. 에이전트는 체크리스트와 최근 메모도 봅니다.</span>
     </div>
   </form>
 </section>
@@ -129,7 +131,7 @@
   <section class="card">
     <h2 class="h3">이 업무가 나온 곳</h2>
     {% if d.source %}<div data-testid="task-source">{{ evidence_card(d.source, links) }}</div>
-    {% else %}<p class="muted small">회의 결정·업무 지시·기획안 일정에서 이 업무의 출처를 찾지 못했습니다.</p>{% endif %}
+    {% else %}<p class="muted small">출처를 찾지 못했습니다.</p>{% endif %}
   </section>
   <section class="card">
     <h2 class="h3">이 업무의 에이전트 기록</h2>

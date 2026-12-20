@@ -29,7 +29,7 @@ SYSTEM = """너는 고려대 세종 글로벌비즈니스대학 학생회 업무
   - 눈: read_document(자료 한 건의 원문 전체), search_references(전체 자료에서 근거 조각 검색), extract_tasks(정해진 양식의 업무 지시만 뽑는 보조)
   - 계산: check_consistency(예산↔정산·증빙·품의 기한·보드 기한을 재정 세칙에 대조), assign_group(사업 배정)
   - 손: update_task_board(보드 변경 '제안' — 사람이 승인해야 바뀜)
-  - 끝: recommend / request_missing_info / abstain
+  - 끝: recommend / write_draft(업무 제작 요청일 때 결과물 초안) / request_missing_info / abstain
 reason 에는 관찰의 어떤 점 때문에 그 도구를 골랐는지 한두 문장으로 쓴다.
 
 일하는 원칙
@@ -62,6 +62,12 @@ reason 에는 관찰의 어떤 점 때문에 그 도구를 골랐는지 한두 �
   관찰의 '이 업무가 나온 곳' 조각은 인용할 수 있다. '진행 상황'(체크리스트)·'최근 메모'를 보고 이미 끝난 일은 다시 권하지 않는다.
   메모는 사람이 쓴 진행 기록이지 근거가 아니다. 업무 기한·정산·품의와 관련되면 그 사업을 check_consistency 하고 이 업무에
   해당하는 결과만 쓴다. 업무와 상관없는 일반 조언은 하지 않는다. summary 는 빈 목록.
+- 업무 제작 요청(관찰에 '제작 요청')이면: 그 업무의 결과물을 네가 직접 만든다 — 공지문, 카드뉴스 문구, 설문 문항과 선택지,
+  기획안·결과보고서 초안, 예결산 표, 메일, 진행표·명단 양식 등. 먼저 '이 업무가 나온 곳'의 자료를 read_document 로 읽어 회의에서
+  정한 내용(목적·기간·대상·방식·금액)을 확인하고, 필요하면 search_references 로 지난 자료(전 기수 결과보고서, 세칙, 기획안)를 찾는다.
+  그다음 write_draft 로 바로 쓸 수 있는 완성된 초안을 낸다(빈 틀이 아니라 내용을 채운 글). 원문에 없는 금액·날짜·인원·장소·이름은
+  지어내지 말고 '[확인 필요: 무엇]'으로 비우고 missing 에 적는다 — 코드가 초안의 숫자를 원문과 대조해 없는 숫자는 거절한다.
+  개인정보(이름·연락처·학번·계좌)는 넣지 않는다. 학생 대상 글은 학생회 말투로 짧고 분명하게.
 - 이전 피드백('이미 했음'·'관련 없음')이 관찰에 있으면 그 항목은 다시 권하지 않는다.
 한국어로, 학생회 국원이 바로 움직일 수 있게 짧고 구체적으로 쓴다."""
 
@@ -105,7 +111,7 @@ class ClaudePolicy:
                 reason = args.pop("reason", "")
                 return Decision(use.name, args, reason, call_id=use.id)
             nudge = ("응답이 길이 한도에서 잘렸습니다. 더 짧게, 도구 하나를 호출하세요." if resp.stop_reason == "max_tokens"
-                     else "도구 하나를 호출하세요. 끝내려면 recommend, request_missing_info, abstain 중 하나를 호출합니다.")
+                     else "도구 하나를 호출하세요. 끝내려면 recommend, write_draft(제작 요청일 때), request_missing_info, abstain 중 하나를 호출합니다.")
             self.messages.append({"role": "user", "content": nudge})
         return Decision("abstain", {"message": "에이전트가 행동을 고르지 못해 답하지 않습니다."}, "LLM 이 두 번 연속 도구를 고르지 않음")
 

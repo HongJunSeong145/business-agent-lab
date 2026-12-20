@@ -7,7 +7,7 @@
 <h1 class="h1">{{ d.dept }} <span class="muted small">남은 업무 {{ d.open }}건 · {{ d.today.strftime('%m/%d') }} 기준</span></h1>
 {% if status %}<p class="row wrap" data-testid="dept-progress">{{ bar(status.pct) }}
   <span class="muted small">진행 중 {{ status.doing }} · 완료 {{ status.done }}/{{ status.total }}{% if status.overdue %} · <span class="warn">지연 {{ status.overdue }}</span>{% endif %}</span></p>{% endif %}
-{{ new_task_form(d.dept) }}
+{{ new_task_form(d.dept, open=True, label='+ ' ~ d.dept ~ ' 업무 직접 추가') }}
 
 {% if d.pending %}
 <section>
@@ -26,6 +26,9 @@
     <div class="stage {{ 'empty' if not stages[s] }}">
       <h3 class="h3 muted">{{ s }}</h3>
       {% for x in stages[s] %}{% set t = x.t %}
+      <div class="task-wrap">
+      <form method="post" action="/tasks/{{ t.id }}/delete" class="task-del" onsubmit="return confirm('‘{{ t.title }}’ 업무를 휴지통으로 옮길까요? 30일 안에 복구할 수 있습니다.')">
+        <button class="link small" aria-label="{{ t.title }} 삭제" title="삭제(휴지통)" data-testid="dept-task-delete">삭제</button></form>
       <a class="card task-link {{ x.state }} {{ 'is-done' if t.status == 'done' }}" href="/tasks/{{ t.id }}" data-testid="task-link">
         <span>{{ t.title }}</span>
         <span class="muted small">{% if t.due %}{{ t.due[5:].replace('-', '/') }}{% endif %}
@@ -34,13 +37,14 @@
           {% if t.assignee %}· {{ t.assignee }}{% endif %}</span>
         <span class="row">{{ bar(x.progress.pct) }}</span>
       </a>
+      </div>
       {% else %}<p class="muted small">—</p>{% endfor %}
     </div>
     {% endfor %}
   </div>
 </section>
 {% else %}
-<p class="muted">맡은 업무가 없습니다. 회의록을 올리면 에이전트가 국서별 할 일을 뽑아 제안합니다.</p>
+<p class="muted">맡은 업무가 없습니다.</p>
 {% endfor %}
 
 <section>

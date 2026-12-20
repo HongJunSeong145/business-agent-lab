@@ -33,7 +33,13 @@ document.querySelectorAll("form[data-busy]").forEach((f) => {
       ta.addEventListener("input", () => ta.setCustomValidity(""), { once: true });
       return;
     }
-    if (b) { b.disabled = true; b.textContent = b.hasAttribute("formaction") ? "남기는 중…" : f.dataset.busy; }
+    if (b) {
+      if (b.name) {                                // 눌린 버튼의 name=value 는 disabled 로 빠지므로 숨은 칸으로 함께 보낸다
+        const h = document.createElement("input");
+        h.type = "hidden"; h.name = b.name; h.value = b.value; f.appendChild(h);
+      }
+      b.disabled = true; b.textContent = b.hasAttribute("formaction") ? "남기는 중…" : (b.dataset.busy || f.dataset.busy);
+    }
   });
 });
 
@@ -65,3 +71,10 @@ if (hl) hl.scrollIntoView({ block: "center" });
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
+
+// 에이전트 초안 복사
+document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+  const el = document.getElementById(b.dataset.copy);
+  try { await navigator.clipboard.writeText(el.textContent); b.textContent = "복사됨"; }
+  catch { const r = document.createRange(); r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r); }
+}));

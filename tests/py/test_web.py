@@ -1375,3 +1375,64 @@ def test_slow_agent_does_not_freeze_the_server_while_analysing(client, monkeypat
     out = anyio.run(main)
     assert out["upload"] == 303
     assert out["health"][0] == 200 and out["health"][1] < 0.5, out
+
+
+def test_dept_page_adds_and_deletes_tasks_directly(client):
+    from sqlalchemy import select
+    from kgb.web.db import SessionLocal, TaskRow
+    login(client)
+    page = client.get("/depts/홍보국").text
+    assert '<details class="card new-task" open>' in page and "+ 홍보국 업무 직접 추가" in page
+    r = client.post("/tasks", data={"title": "설문 홍보 포스터 제작", "department": "홍보국", "due": "2026-12-23"}, follow_redirects=False)
+    tid = int(r.headers["location"].rsplit("/", 1)[1])
+    page = client.get("/depts/홍보국").text
+    assert "설문 홍보 포스터 제작" in page and f'action="/tasks/{tid}/delete"' in page
+    assert 'data-testid="task-delete"' in client.get(f"/tasks/{tid}").text            # 업무 화면에서도 펼치지 않고 보임
+    r = client.post(f"/tasks/{tid}/delete", follow_redirects=False)
+    assert r.headers["location"].startswith("/depts/")
+    with SessionLocal() as db:
+        assert db.get(TaskRow, tid) is None
+    assert "설문 홍보 포스터 제작" in client.get("/trash").text                        # 휴지통에서 되살릴 수 있음
+
+
+def test_agent_makes_a_draft_for_a_task_and_it_downloads_as_word(client, monkeypatch):
+    import io
+    from docx import Document as Docx
+    from tests.py.test_agent import FakeClient
+    from kgb.agent.llm import ClaudePolicy
+    from kgb.web import service
+    from kgb.web.db import SessionLocal
+    login(client)
+    upload(client, MINUTES)
+    r = client.post("/tasks", data={"title": "간식 나눔 카드뉴스 게시", "department": "홍보국", "project": "", "due": "2026-12-02"},
+                    follow_redirects=False)
+    tid = int(r.headers["location"].rsplit("/", 1)[1])
+    with SessionLocal() as db:
+        ws = service.build_workspace(db)
+    day = next(c for c in ws.file_chunks(MINUTES) if "12월 9일(수) 12:00" in c.text)
+    body = "# 꿀잠 키트\n- 일시: 12월 9일(수) 12:00부터\n- 수량: 120인분\n\n| 항목 | 내용 |\n|---|---|\n| 장소 | 데모관 1층 로비 |\n- 문의: [확인 필요: 문의 창구]"
+    script = [("read_document", {"filename": MINUTES, "reason": "출처 회의록"}),
+              ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스 문구", "body": body, "missing": ["문의 창구"],
+                               "evidence": [{"chunk_id": day.chunk_id, "quote": "12월 9일(수) 12:00부터 소진 시까지"}], "reason": "초안"})]
+    monkeypatch.setattr(service, "make_policy", lambda: ClaudePolicy(client=FakeClient(script)))
+    r = client.post(f"/tasks/{tid}/help", data={"text": "카드뉴스 문구 만들어 줘", "mode": "make"}, follow_redirects=False)
+    page = client.get(r.headers["location"].split("#")[0]).text
+    assert 'data-testid="draft"' in page and "120인분" in page and "문의 창구" in page and "@에이전트 만들어 줘: 카드뉴스 문구 만들어 줘" in page
+    rid = int(re.search(r'/runs/(\d+)/draft\.docx', page).group(1))
+    d = client.get(f"/runs/{rid}/draft.docx")
+    assert d.status_code == 200 and "wordprocessingml" in d.headers["content-type"]
+    doc = Docx(io.BytesIO(d.content))
+    text = "\n".join(p.text for p in doc.paragraphs)
+    assert "꿀잠 키트 카드뉴스" in text and "120인분" in text and "확인 필요" in text and "원문" in text
+    assert doc.tables and doc.tables[0].cell(1, 1).text == "데모관 1층 로비"                 # 마크다운 표 → Word 표
+    assert 'data-testid="draft"' in client.get(f"/runs/{rid}").text
+    assert client.get(f"/runs/{rid - 1}/draft.docx").status_code == 404                      # 초안이 아닌 실행은 내려받기 없음
+
+
+def test_make_without_claude_says_so_instead_of_inventing(client):
+    login(client)
+    r = client.post("/tasks", data={"title": "설문 홍보 포스터 제작", "department": "홍보국"}, follow_redirects=False)
+    tid = int(r.headers["location"].rsplit("/", 1)[1])
+    r = client.post(f"/tasks/{tid}/help", data={"text": "", "mode": "make"}, follow_redirects=False)
+    page = client.get(r.headers["location"].split("#")[0]).text
+    assert "Claude 연결" in page and 'data-testid="draft"' not in page

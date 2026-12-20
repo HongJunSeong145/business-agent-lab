@@ -215,7 +215,10 @@ class _Scrub:
                 if "quote" in obj:                      # Claude 가 붙인 제안의 원문 인용
                     out["quote"] = MASK
             if isinstance(obj.get("evidence"), list) and obj["evidence"] and all(_cites(e, self.name) for e in obj["evidence"]):
-                out["text"] = f"{MASK}의 내용 — 근거 자료가 삭제되어 가렸습니다"   # 그 자료만 근거인 항목은 글 전체가 인용
+                if "body" in obj:                       # 그 자료만 근거인 초안: 본문이 그 자료 내용
+                    out["body"] = f"{MASK}을 근거로 쓴 초안 — 근거 자료가 삭제되어 가렸습니다"
+                else:
+                    out["text"] = f"{MASK}의 내용 — 근거 자료가 삭제되어 가렸습니다"   # 그 자료만 근거인 항목은 글 전체가 인용
             return out
         return self.text(obj)
 

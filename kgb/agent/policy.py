@@ -18,7 +18,7 @@ from kgb.groups import COMMON
 
 from .checks import findings_for_task
 from .evidence import SUFFICIENT_MIN
-from .tools import RunState
+from .tools import RunState, is_make
 from .workspace import Workspace
 
 # '무엇부터/무엇이 남았나'처럼 할 일 전체를 묻는 질문 → 보드·정산·마감 점검이 필요
@@ -52,6 +52,10 @@ class RulePolicy:
     def decide(self, ws: Workspace, state: RunState, observation: str) -> Decision:
         if state.trigger["type"] == "upload":
             d = self._upload(ws, state)
+        elif is_make(state.trigger):
+            d = Decision("abstain", {"message": "초안 제작은 Claude 연결(ANTHROPIC_API_KEY)이 있어야 합니다. 지금은 근거 찾기만 할 수 있어요 — "
+                                                "'근거 묻기'를 눌러 주세요."},
+                         "규칙 정책은 글을 지어 쓰지 않음 → 제작 요청은 정직하게 불가를 알림")
         elif state.trigger["type"] == "task":
             d = self._task(ws, state)
         else:

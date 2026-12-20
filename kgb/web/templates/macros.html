@@ -56,9 +56,9 @@
 </li>
 {%- endmacro %}
 
-{% macro new_task_form(dept=None, open=False) -%}
+{% macro new_task_form(dept=None, open=False, label='+ 새 업무') -%}
 <details class="card new-task" {{ 'open' if open }}>
-  <summary>+ 새 업무</summary>
+  <summary>{{ label }}</summary>
   <form method="post" action="/tasks" class="tform" data-testid="new-task">
     <label class="wide">업무<input name="title" required maxlength="120" placeholder="예: 부스 배치도 최종본 공유"></label>
     <label>국서<select name="department">{% for n in TEAMS %}<option {{ 'selected' if n == dept }}>{{ n }}</option>{% endfor %}</select></label>
@@ -74,4 +74,18 @@
 {% macro ring(pct) -%}{% set c = 113.1 %}
 <svg class="ring" viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="18" fill="none" stroke-width="6"/>
   <circle class="val" cx="22" cy="22" r="18" fill="none" stroke-width="6" stroke-dasharray="{{ '%.1f' | format(c * pct / 100) }} {{ c }}"/></svg>
+{%- endmacro %}
+
+
+{% macro draft_view(f, run_id, links) -%}
+<div class="draft" data-testid="draft">
+  <div class="row wrap draft-head"><span class="pill">{{ f.kind }}</span><b class="grow">{{ f.title }}</b>
+    <button type="button" class="btn small" data-copy="draft-{{ run_id }}" data-testid="draft-copy">복사</button>
+    <a class="btn small" href="/runs/{{ run_id }}/draft.docx" data-testid="draft-docx">Word로 받기</a></div>
+  <pre class="draft-body" id="draft-{{ run_id }}" data-testid="draft-body">{{ f.body }}</pre>
+  {% if f.missing %}<div class="draft-missing" data-testid="draft-missing"><b class="small">확인 필요</b>
+    <ul class="small">{% for m in f.missing %}<li>{{ m }}</li>{% endfor %}</ul></div>{% endif %}
+  {% if f.evidence %}<details class="small"><summary>근거 {{ f.evidence | length }}건</summary>
+    {% for e in f.evidence %}{{ evidence_card(e, links) }}{% endfor %}</details>{% endif %}
+</div>
 {%- endmacro %}

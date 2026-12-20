@@ -45,7 +45,9 @@ def observe(ws: Workspace, state: RunState) -> str:
         text = (t.get("text") or "").strip()
         lines.append(f"트리거: 업무 도움 요청 — {t['task_id']} " + (
             f"[{task.project}] {task.title} · {task.department} · 기한 {task.due} · {task.status}" if task else "(보드에 없는 업무)")
-            + (f" · 요청: \"{text}\"" if text else " · 요청 문구 없음: 이 업무를 하는 데 필요한 근거·주의점·참고 자료"))
+            + (" · 제작 요청: " + (f"\"{text}\"" if text else "이 업무의 결과물") + " — 근거를 읽고 write_draft 로 초안을 낸다"
+               if t.get("mode") == "make" else
+               f" · 요청: \"{text}\"" if text else " · 요청 문구 없음: 이 업무를 하는 데 필요한 근거·주의점·참고 자료"))
         src = next(((cid, q) for cid, q in state.seen.items() if state.task_source == cid), None)
         lines.append(f"이 업무가 나온 곳: {src[0]} \"{src[1]}\"" if src else "이 업무가 나온 곳: 찾지 못함")
         ctx = t.get("context") or {}

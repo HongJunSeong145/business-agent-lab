@@ -3,7 +3,6 @@
 {% from "macros.html" import bar %}
 {% block body %}
 <h1 class="h1">국서별 업무 공간</h1>
-<p class="muted small">국서를 고르면 맡은 업무가 사업·진행 단계별로 보입니다. 업무에 들어가 에이전트에게 근거·참고 자료를 요청할 수 있습니다.</p>
 <div class="grid" data-testid="dept-list">
   {% for d in depts %}
   <a class="card project dept-card" href="/depts/{{ d.name | urlencode }}" data-testid="dept-{{ d.name }}">

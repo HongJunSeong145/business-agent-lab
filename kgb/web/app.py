@@ -47,7 +47,8 @@ HERE = Path(__file__).resolve().parent
 TYPE_KO = service.DOC_TYPES
 ACTION_KO = {"search_references": "근거 찾기", "extract_tasks": "할 일 추출", "assign_group": "사업 배정",
              "check_consistency": "정합성 점검", "update_task_board": "보드 변경 제안", "recommend": "추천",
-             "request_missing_info": "자료 요청", "abstain": "답하지 않음"}
+             "request_missing_info": "자료 요청", "abstain": "답하지 않음", "read_document": "원문 읽기",
+             "write_draft": "초안 작성", "draft": "초안"}
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -335,13 +336,15 @@ def _result_ko(run) -> str:
     f = run.final
     n = len(f.get("items", []))
     props = len(f.get("proposals", []))
-    return {"recommend": f"추천 {n}건", "request_missing_info": "자료 요청", "abstain": "답하지 않음(근거 없음)"}.get(
+    return {"recommend": f"추천 {n}건", "request_missing_info": "자료 요청", "abstain": "답하지 않음(근거 없음)",
+            "draft": f"초안: {f.get('title', '')}"}.get(
         f.get("type"), f.get("type", "")) + (f" · 보드 제안 {props}건" if props else "")
 
 
 # ── 실행 결과 ──
 def _doc_links(db: Session, final: dict) -> dict[str, int]:
-    names = {e["file"] for it in final.get("items", []) for e in it["evidence"]} | {e["file"] for e in final.get("related", [])}
+    names = ({e["file"] for it in final.get("items", []) for e in it["evidence"]} | {e["file"] for e in final.get("related", [])}
+             | {e["file"] for e in final.get("evidence", [])})
     return {d.filename: d.id for d in db.scalars(select(Document).where(Document.filename.in_(names)))}
 
 
@@ -355,6 +358,20 @@ def run_view(rid: int, request: Request, user: str = Depends(current_user), db: 
         d = db.get(Document, hint.get("doc_id") or 0)
         hint = hint if d and d.doc_type != hint["doc_type"] else None
     return page(request, "run.html", run=run, proposals=props, links=_doc_links(db, run.final), feedback=fb, type_hint=hint)
+
+
+@app.get("/runs/{rid}/draft.docx")
+def run_draft_docx(rid: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    """에이전트 초안을 Word 파일로 (바로 고쳐 쓰도록)"""
+    run = db.get(AgentRun, rid) or _404()
+    f = run.final or {}
+    if f.get("type") != "draft":
+        _404()
+    from urllib.parse import quote
+    data = service.draft_docx(f)
+    name = f"{(f.get('title') or '초안')[:60]}.docx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
 
 @app.get("/runs", response_class=HTMLResponse)
@@ -649,7 +666,8 @@ def task_view(tid: int, request: Request, user: str = Depends(current_user), db:
     ev = [d["source"]] if d["source"] else []
     for x in d["thread"]:
         if x["run"]:
-            ev += [e for it in x["run"].final.get("items", []) for e in it["evidence"]] + x["run"].final.get("related", [])
+            ev += ([e for it in x["run"].final.get("items", []) for e in it["evidence"]] + x["run"].final.get("related", [])
+                   + x["run"].final.get("evidence", []))
     ev += [c.evidence for c in d["checklist"] if c.evidence]
     links = _doc_links(db, {"items": [{"evidence": ev}]})
     return page(request, "task.html", d=d, links=links, changes=collab.task_changes(db, tid),
@@ -666,16 +684,21 @@ def task_change_revert(tid: int, cid: int, request: Request, user: str = Depends
 
 
 @app.post("/tasks/{tid}/help")
-def task_help(request: Request, tid: int, text: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+def task_help(request: Request, tid: int, text: str = Form(""), mode: str = Form(""), user: str = Depends(current_user),
+              db: Session = Depends(get_db)):
     """업무 안에서 에이전트 부르기: 요청 문구가 없으면 '이 업무에 필요한 근거·주의점·참고 자료'.
+    mode=make 면 '만들어 줘' — 에이전트가 근거를 읽고 이 업무의 결과물 초안(공지문·카드뉴스 문구·설문 문항 등)을 쓴다.
     에이전트는 이 업무의 진행 상황(체크리스트·최근 메모)도 관찰로 받는다. 답은 업무 스레드에 붙는다"""
     t = db.get(TaskRow, tid) or _404()
     text = text.strip()
     me = who(request, user)
-    if text:
-        collab.log(db, me, "comment", f"@에이전트 {text}", t.department, t.id)
+    make = mode == "make"
+    if text or make:
+        collab.log(db, me, "comment", f"@에이전트 {'만들어 줘: ' if make else ''}{text or t.title}", t.department, t.id)
     trig = {"type": "task", "task_id": f"T{t.id}", "text": text, "title": t.title, "department": t.department,
             "context": collab.agent_context(db, t)}
+    if make:
+        trig["mode"] = "make"
     run = service.run_and_save(db, trig, user)
     a = collab.log(db, "에이전트", "agent", _result_ko(run), t.department, t.id, run.id)
     db.commit()
