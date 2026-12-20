@@ -1325,3 +1325,53 @@ def test_agent_type_suggestion_is_applied_by_a_person_with_one_click(client, mon
     with _db() as db:
         assert db.get(Document, did).doc_type == "plan"
     assert 'data-testid="type-hint"' not in client.get(run_url).text   # 적용하면 알림이 내려감
+
+
+@pytest.mark.parametrize("route", ["upload", "version"])
+def test_slow_agent_does_not_freeze_the_server_while_analysing(client, monkeypatch, route):
+    """Claude 분석은 1~3분 걸린다. 그동안에도 서버가 다른 요청에 답해야 한다.
+    2026-12-20 배포: 업로드 처리가 이벤트 루프를 막아 Render 상태 확인(/healthz, 5초 제한)이 실패 → 502"""
+    import time
+    import anyio
+    import httpx
+    from sqlalchemy import select
+    from kgb.web import service
+    from kgb.web.app import app
+    from kgb.web.db import Document, SessionLocal
+
+    name = "제99차_정기회의록_20261201.txt"
+    body = lambda s: f"제99차 정기회의록\n일시 : 2026년 12월 1일(화)\n-> 홍보국은 12월 {s}일까지 포스터 게시\n".encode()
+    url = "/upload"
+    if route == "version":
+        login(client)
+        assert client.post("/upload", files={"file": (name, body(9))}, follow_redirects=False).status_code == 303
+        with SessionLocal() as db:
+            url = f"/docs/{db.scalar(select(Document.id).where(Document.filename == name))}/version"
+
+    real = service.run_and_save
+    def slow(*a, **k):                               # 느린 Claude 호출 흉내 (스레드를 막는 동기 호출)
+        time.sleep(1.5)
+        return real(*a, **k)
+    monkeypatch.setattr(service, "run_and_save", slow)
+
+    async def main():
+        out = {}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            await c.post("/login", data={"username": "tester", "password": "pw-for-tests"})
+
+            async def up():
+                out["upload"] = (await c.post(url, files={"file": (name, body(11))})).status_code
+
+            async def health():                      # 업로드가 도는 중에 상태 확인. 루프가 막히면 출발부터 늦어지므로 시작 시점부터 잰다
+                t = time.perf_counter()
+                await anyio.sleep(0.3)
+                out["health"] = ((await c.get("/healthz")).status_code, time.perf_counter() - t - 0.3)
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(up)
+                tg.start_soon(health)
+        return out
+
+    out = anyio.run(main)
+    assert out["upload"] == 303
+    assert out["health"][0] == 200 and out["health"][1] < 0.5, out

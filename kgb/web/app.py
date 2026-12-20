@@ -236,10 +236,12 @@ def contact_delete(cid: int, user: str = Depends(current_user), db: Session = De
     return RedirectResponse("/#contacts", status_code=303)
 
 
+# 업로드 두 경로는 async 가 아닌 일반 함수로 둔다 → FastAPI 가 별도 스레드에서 돌린다.
+# Claude 분석(1~3분)이 이벤트 루프를 막으면 그동안 서버 전체가 멈추고 Render 상태 확인(/healthz, 5초)이 실패해 502 가 난다 (2026-12-20)
 @app.post("/upload")
-async def upload(request: Request, file: UploadFile = File(...), project: str = Form(""), user: str = Depends(current_user),
-                 db: Session = Depends(get_db)):
-    content = await file.read()
+def upload(request: Request, file: UploadFile = File(...), project: str = Form(""), user: str = Depends(current_user),
+           db: Session = Depends(get_db)):
+    content = file.file.read()
     try:
         doc = service.save_upload(db, file.filename or "upload", content, user)
     except UnsupportedFormat as e:
@@ -269,10 +271,10 @@ def _analyse(request: Request, db: Session, doc: Document, user: str, chosen: st
 
 
 @app.post("/docs/{did}/version")
-async def doc_new_version(did: int, request: Request, file: UploadFile = File(...), user: str = Depends(current_user),
-                          db: Session = Depends(get_db)):
+def doc_new_version(did: int, request: Request, file: UploadFile = File(...), user: str = Depends(current_user),
+                    db: Session = Depends(get_db)):
     d = db.get(Document, did) or _404()
-    content = await file.read()
+    content = file.file.read()
     try:
         d = service.save_upload(db, file.filename or d.filename, content, user, target=d)
     except UnsupportedFormat as e:
