@@ -1,4 +1,6 @@
 """웹 API 테스트: 로그인 → 업로드 → 에이전트 실행 기록 → 근거 카드 → 원문 → 피드백 → 제안 승인. 임시 SQLite DB 사용."""
+from sqlalchemy import select
+import io
 import os
 import re
 
@@ -1412,18 +1414,18 @@ def test_agent_makes_a_draft_for_a_task_and_it_downloads_as_word(client, monkeyp
     day = next(c for c in ws.file_chunks(MINUTES) if "12월 9일(수) 12:00" in c.text)
     body = "# 꿀잠 키트\n- 일시: 12월 9일(수) 12:00부터\n- 수량: 120인분\n\n| 항목 | 내용 |\n|---|---|\n| 장소 | 데모관 1층 로비 |\n- 문의: [확인 필요: 문의 창구]"
     script = [("read_document", {"filename": MINUTES, "reason": "출처 회의록"}),
-              ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스 문구", "body": body, "missing": ["문의 창구"],
+              ("write_draft", {"title": "꿀잠 키트 안내", "kind": "공지문", "body": body, "missing": ["문의 창구"], "cards": [],
                                "evidence": [{"chunk_id": day.chunk_id, "quote": "12월 9일(수) 12:00부터 소진 시까지"}], "reason": "초안"})]
     monkeypatch.setattr(service, "make_policy", lambda: ClaudePolicy(client=FakeClient(script)))
-    r = client.post(f"/tasks/{tid}/help", data={"text": "카드뉴스 문구 만들어 줘", "mode": "make"}, follow_redirects=False)
+    r = client.post(f"/tasks/{tid}/help", data={"text": "공지문 만들어 줘", "mode": "make"}, follow_redirects=False)
     page = client.get(r.headers["location"].split("#")[0]).text
-    assert 'data-testid="draft"' in page and "120인분" in page and "문의 창구" in page and "@에이전트 만들어 줘: 카드뉴스 문구 만들어 줘" in page
+    assert 'data-testid="draft"' in page and "120인분" in page and "문의 창구" in page and "@에이전트 만들어 줘: 공지문 만들어 줘" in page
     rid = int(re.search(r'/runs/(\d+)/draft\.docx', page).group(1))
     d = client.get(f"/runs/{rid}/draft.docx")
     assert d.status_code == 200 and "wordprocessingml" in d.headers["content-type"]
     doc = Docx(io.BytesIO(d.content))
     text = "\n".join(p.text for p in doc.paragraphs)
-    assert "꿀잠 키트 카드뉴스" in text and "120인분" in text and "확인 필요" in text and "원문" in text
+    assert "꿀잠 키트 안내" in text and "120인분" in text and "확인 필요" in text and "원문" in text
     assert doc.tables and doc.tables[0].cell(1, 1).text == "데모관 1층 로비"                 # 마크다운 표 → Word 표
     assert 'data-testid="draft"' in client.get(f"/runs/{rid}").text
     assert client.get(f"/runs/{rid - 1}/draft.docx").status_code == 404                      # 초안이 아닌 실행은 내려받기 없음
@@ -1461,3 +1463,128 @@ def test_css_and_js_addresses_change_with_their_content(client):
     assert f"/static/app.js?v={ASSET_V}" in page and f"/static/style.css?v={ASSET_V}" in page
     sw = client.get("/sw.js").text
     assert "fetch(e.request).then" in sw and "caches.match(e.request).then((r) => r || fetch" not in sw
+
+
+# ── 작업물: 초안 → 업무에 올리기 → 고치기 → 검토 요청 → 완료 확인(업무 완료) → 다른 업무로 참고본 ──
+def _new_task(client, title, dept, due=""):
+    r = client.post("/tasks", data={"title": title, "department": dept, "project": "", "due": due}, follow_redirects=False)
+    return int(r.headers["location"].rsplit("/", 1)[1])
+
+
+def test_card_news_comes_out_as_cards_and_goes_up_as_a_deliverable_through_to_done(client, monkeypatch):
+    from docx import Document as Docx
+    from tests.py.test_agent import FakeClient
+    from kgb.agent.llm import ClaudePolicy
+    from kgb.web import service
+    from kgb.web.db import Activity, Deliverable, SessionLocal, TaskRow
+    login(client)
+    upload(client, MINUTES)
+    tid = _new_task(client, "간식 나눔 카드뉴스 게시", "홍보국", "2026-12-02")
+    with SessionLocal() as db:
+        ws = service.build_workspace(db)
+    day = next(c for c in ws.file_chunks(MINUTES) if "12월 9일(수) 12:00" in c.text)
+    cards = [{"title": "꿀잠 키트 나눔", "lines": ["시험 기간 간식을 준비했어요"]},
+             {"title": "언제·어디서", "lines": ["12월 9일(수) 12:00부터", "데모관 1층 로비"]},
+             {"title": "받는 법", "lines": ["학생증 확인", "1인 1개"]}]
+    script = [("read_document", {"filename": MINUTES, "reason": "출처"}),
+              ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스", "body": "시험 기간 간식 나눔!", "cards": cards,
+                               "missing": [], "evidence": [{"chunk_id": day.chunk_id, "quote": "12월 9일(수) 12:00부터 소진 시까지"}],
+                               "reason": "카드뉴스"})]
+    monkeypatch.setattr(service, "make_policy", lambda: ClaudePolicy(client=FakeClient(script)))
+    r = client.post(f"/tasks/{tid}/help", data={"text": "", "mode": "make"}, follow_redirects=False)
+    page = client.get(f"/tasks/{tid}").text
+    assert page.count('data-testid="cn-card"') == 3 and 'data-testid="cn-png"' in page          # 카드로 보이고 이미지로 받기
+    rid = int(re.search(r'/runs/(\d+)/deliver', page).group(1))
+
+    r = client.post(f"/runs/{rid}/deliver", follow_redirects=False)                            # 업무에 올리기
+    did = int(r.headers["location"].rsplit("/", 1)[1])
+    assert client.post(f"/runs/{rid}/deliver", follow_redirects=False).headers["location"] == f"/deliverables/{did}"   # 두 번 올려도 하나
+    dp = client.get(f"/deliverables/{did}").text
+    assert dp.count('data-testid="cn-card"') == 3 and "작성 중" in dp and f"에이전트 초안 #{rid}" in dp
+    assert 'data-testid="draft-delivered"' in client.get(f"/tasks/{tid}").text
+
+    client.post(f"/deliverables/{did}/edit", data={"title": "꿀잠 키트 카드뉴스(최종)", "kind": "카드뉴스", "body": "많이 와 주세요!",
+                                                    "cards": "## 1장. 꿀잠 키트 나눔\n시험 기간 간식\n## 2장. 언제\n12월 9일(수)\n## 3장. 어디서\n데모관 1층 로비\n## 4장. 문의\n학생회 SNS"})
+    client.post(f"/deliverables/{did}/status", data={"status": "review"})
+    with SessionLocal() as db:
+        d = db.get(Deliverable, did)
+        assert d.title.endswith("(최종)") and len(d.cards) == 4 and d.cards[3] == {"title": "문의", "lines": ["학생회 SNS"]}
+        assert d.status == "review" and db.get(TaskRow, tid).status == "todo"
+    client.post(f"/deliverables/{did}/status", data={"status": "approved"})                    # 완료 확인 → 업무도 완료
+    with SessionLocal() as db:
+        d = db.get(Deliverable, did)
+        assert d.status == "approved" and d.approved_by and db.get(TaskRow, tid).status == "done"
+        logs = [a.text for a in db.scalars(select(Activity).where(Activity.task_id == tid))]
+    assert any("작업물 올림" in x for x in logs) and any("작업물 수정" in x for x in logs)
+    assert any("검토 요청 → 완료 확인" in x for x in logs) and any("→ 완료" in x for x in logs)
+    assert "완료 확인 1" in client.get("/depts/홍보국").text                                 # 국서 화면 카드에 표시
+
+    w = Docx(io.BytesIO(client.get(f"/deliverables/{did}/file.docx").content))
+    text = "\n".join(p.text for p in w.paragraphs)
+    assert "4장. 문의" in text and "많이 와 주세요!" in text
+
+    other = _new_task(client, "기말 간식 나눔 결과 공지", "기획국")                           # 참고해서 다른 국서 업무에서 만들기
+    r = client.post(f"/deliverables/{did}/copy", data={"task_id": other}, follow_redirects=False)
+    nid = int(r.headers["location"].rsplit("/", 1)[1])
+    with SessionLocal() as db:
+        n = db.get(Deliverable, nid)
+        assert n.task_id == other and n.copied_from == did and n.status == "draft" and len(n.cards) == 4
+    assert "참고본" in client.get(f"/tasks/{other}").text and "‘꿀잠 키트 카드뉴스(최종)’ 참고" in client.get(f"/deliverables/{nid}").text
+
+    client.post(f"/deliverables/{did}/edit", data={"title": "꿀잠 키트 카드뉴스(최종)", "kind": "카드뉴스", "body": "고침",
+                                                    "cards": "## 1장. a\nb\n## 2장. c\nd\n## 3장. e\nf"})
+    with SessionLocal() as db:
+        assert db.get(Deliverable, did).status == "draft"                       # 완료 확인 뒤 고치면 다시 작성 중
+    client.post(f"/deliverables/{nid}/delete")
+    with SessionLocal() as db:
+        assert db.get(Deliverable, nid) is None
+
+
+def test_a_hand_written_deliverable_renders_tables_and_never_runs_tags(client):
+    login(client)
+    tid = _new_task(client, "사물함 정리 집행", "집행국")
+    body = "## 사전 준비\n- 공지 게시\n## 당일 진행 순서\n| 시간 | 할 일 |\n|---|---|\n| 10:00 | **개방** |\n<script>alert(1)</script>"
+    r = client.post(f"/tasks/{tid}/deliverables", data={"title": "사물함 정리 집행 매뉴얼", "kind": "집행 매뉴얼", "body": body},
+                    follow_redirects=False)
+    page = client.get(r.headers["location"]).text
+    assert "<h3>사전 준비</h3>" in page and "<th>시간</th>" in page and "<td><b>개방</b></td>" in page
+    assert "<script>alert(1)</script>" not in page and "&lt;script&gt;" in page
+    assert client.post(f"/tasks/{tid}/deliverables", data={"title": "", "kind": "기획안", "body": "x"}).status_code == 400
+    assert "사물함 정리 집행 매뉴얼" in client.get("/deliverables").text and "사물함 정리 집행 매뉴얼" in client.get(f"/tasks/{tid}").text
+
+
+def test_deliverables_go_to_the_trash_with_their_task_and_come_back(client):
+    from kgb.web.db import Deliverable, SessionLocal
+    login(client)
+    tid = _new_task(client, "3분기 결과보고서", "재정국")
+    client.post(f"/tasks/{tid}/deliverables", data={"title": "3분기 결과보고서", "kind": "결과보고서", "body": "## 개요\n가"})
+    r = client.post(f"/tasks/{tid}/delete", follow_redirects=False)
+    with SessionLocal() as db:
+        assert db.scalar(select(Deliverable)) is None
+    trash_id = re.search(r"trashed=(\d+)", r.headers["location"]).group(1)
+    client.post(f"/trash/{trash_id}/restore")
+    with SessionLocal() as db:
+        assert db.scalar(select(Deliverable)).task_id == tid
+
+
+def test_make_request_can_take_a_deliverable_as_reference(client, monkeypatch):
+    from tests.py.test_agent import FakeClient
+    from kgb.agent.llm import ClaudePolicy
+    from kgb.web import service
+    from kgb.web.db import AgentRun, SessionLocal
+    login(client)
+    a = _new_task(client, "2학기 간식 나눔 기획", "기획국")
+    client.post(f"/tasks/{a}/deliverables", data={"title": "2학기 간식 나눔 기획안", "kind": "기획안",
+                                                  "body": "## 목적\n간식\n## 예산\n| 간식 | 350,000 |"})
+    b = _new_task(client, "기말 간식 나눔 기획", "기획국")
+    fake = FakeClient([("abstain", {"message": "확인", "reason": "테스트"})])
+    monkeypatch.setattr(service, "make_policy", lambda: ClaudePolicy(client=fake))
+    with SessionLocal() as db:
+        from kgb.web.db import Deliverable
+        ref = db.scalar(select(Deliverable)).id
+    client.post(f"/tasks/{b}/help", data={"text": "기획안 만들어 줘", "mode": "make", "ref": str(ref)})
+    obs = fake.sent[0][0]["content"][0]["text"]
+    assert "참고 작업물 '2학기 간식 나눔 기획안'" in obs and "350,000" in obs and "만들 것: 기획안" in obs
+    with SessionLocal() as db:
+        run = db.scalars(select(AgentRun).order_by(AgentRun.id.desc())).first()
+        assert run.trigger["reference"]["id"] == ref

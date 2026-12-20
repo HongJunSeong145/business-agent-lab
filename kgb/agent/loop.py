@@ -15,7 +15,7 @@ from datetime import date, timedelta
 from . import feedback as fb
 from . import guards
 from .checks import task_source
-from .tools import RUNNERS, TERMINAL, RunState
+from .tools import RUNNERS, TERMINAL, RunState, requested_kinds
 from .workspace import Workspace
 
 _TYPE_KO = {"minutes": "회의록", "plan": "기획안", "settlement": "정산서", "report": "결과보고서", "rule": "세칙", "budget": "예산서",
@@ -46,6 +46,7 @@ def observe(ws: Workspace, state: RunState) -> str:
         lines.append(f"트리거: 업무 도움 요청 — {t['task_id']} " + (
             f"[{task.project}] {task.title} · {task.department} · 기한 {task.due} · {task.status}" if task else "(보드에 없는 업무)")
             + (" · 제작 요청: " + (f"\"{text}\"" if text else "이 업무의 결과물") + " — 근거를 읽고 write_draft 로 초안을 낸다"
+               + (f" · 만들 것: {' 또는 '.join(want)}" if (want := requested_kinds(t, task.title if task else "")) else "")
                if t.get("mode") == "make" else
                f" · 요청: \"{text}\"" if text else " · 요청 문구 없음: 이 업무를 하는 데 필요한 근거·주의점·참고 자료"))
         src = next(((cid, q) for cid, q in state.seen.items() if state.task_source == cid), None)
@@ -57,6 +58,11 @@ def observe(ws: Workspace, state: RunState) -> str:
                          + (" — 남은 것: " + "; ".join(left_items[:6]) if left_items else ""))
         if ctx.get("notes"):
             lines.append("최근 메모: " + " / ".join(f'"{n}"' for n in ctx["notes"]))
+        if ctx.get("deliverables"):
+            lines.append("이 업무의 작업물: " + " / ".join(f"{d['title']}({d['kind']}, {d['status']})" for d in ctx["deliverables"]))
+        ref = t.get("reference")
+        if ref:
+            lines.append(f"참고 작업물 '{ref['title']}'({ref['kind']}) — 구성·말투를 참고하고, 이 안의 값은 써도 된다:\n{ref['body'][:3000]}")
     else:
         project = t.get("project") or ""
         lines.append(f"트리거: 질문 (현재 사업: {project or '지정 안 됨'}) \"{t['text']}\"")

@@ -28,13 +28,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .collab import log, record_change
-from .db import (Activity, AgentRun, AgentStep, ChecklistItem, DocVersion, Document, Feedback, Proposal, TaskChange,
+from .db import (Activity, AgentRun, AgentStep, ChecklistItem, Deliverable, DocVersion, Document, Feedback, Proposal, TaskChange,
                  TaskRow, Trash)
 
 TRASH_DAYS = int(os.environ.get("KGB_TRASH_DAYS", "30"))
 # 이만큼 지워지면 휴지통으로 옮길 때도 이름을 직접 입력한다. 기계가 만든 대기 제안은 세지 않고 사람이 만들거나 승인한 것을 센다
 LARGE_TASKS, LARGE_RUNS, LARGE_ITEMS = 3, 3, 5
-MODELS = [Document, DocVersion, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistItem, Activity, TaskChange]   # 복구할 때 넣는 순서
+MODELS = [Document, DocVersion, TaskRow, AgentRun, AgentStep, Proposal, Feedback, ChecklistItem, Activity, TaskChange, Deliverable]   # 복구할 때 넣는 순서
 BY_TABLE = {m.__tablename__: m for m in MODELS}
 
 
@@ -299,9 +299,13 @@ def _remove(db: Session, plan: Plan, extra: list | None = None) -> list[dict]:
     runs = plan.runs
     feedback = list(db.scalars(select(Feedback).where(Feedback.run_id.in_([r.id for r in runs])))) if runs else []
     steps = [s for r in runs for s in r.steps]
-    rows = [*(extra or []), *plan.versions, *plan.tasks, *runs, *steps, *plan.proposals, *feedback, *plan.checks, *plan.activity, *plan.history]
+    tids = [t.id for t in plan.tasks]
+    delivs = list(db.scalars(select(Deliverable).where(Deliverable.task_id.in_(tids)))) if tids else []   # 업무의 작업물도 함께 휴지통으로
+    rows = [*(extra or []), *plan.versions, *plan.tasks, *runs, *steps, *plan.proposals, *feedback, *plan.checks, *plan.activity,
+            *plan.history, *delivs]
     snaps = [_snap(x) for x in rows]
-    for group in (plan.proposals + feedback + plan.checks + plan.activity + plan.history + plan.versions, runs, plan.tasks, extra or []):   # 단계는 실행과 함께(cascade)
+    for group in (plan.proposals + feedback + plan.checks + plan.activity + plan.history + plan.versions + delivs, runs, plan.tasks,
+                  extra or []):   # 단계는 실행과 함께(cascade)
         for x in group:
             db.delete(x)
         db.flush()

@@ -47,7 +47,7 @@
     {% if f.judged %}<p class="muted small" data-testid="llm-judged">{{ f.judged }}</p>{% endif %}
     {% if f.dropped_by_feedback %}<p class="muted small" data-testid="dropped-note">이전에 ‘이미 했음’·‘관련 없음’으로 표시한 항목 {{ f.dropped_by_feedback }}개는 다시 넣지 않았습니다.</p>{% endif %}
   {% elif f.type == 'draft' %}
-    <div class="card">{{ draft_view(f, run.id, links) }}</div>
+    <div class="card">{{ draft_view(f, run.id, links, delivered) }}</div>
   {% elif f.type == 'request_missing_info' %}
     <div class="card notice">
       <p>{{ f.message }}</p>

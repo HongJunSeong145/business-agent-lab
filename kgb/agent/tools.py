@@ -315,8 +315,57 @@ def recommend(ws: Workspace, state: RunState, items: list[dict], summary: list[d
     return ToolResult(f"추천 {len(out)}건" + (f" (이전 피드백으로 뺀 항목 {n}개)" if n else ""), {"items": out, "dropped_by_feedback": n})
 
 
-DRAFT_KINDS = ("공지문", "카드뉴스 문구", "설문 문항", "기획안 초안", "보고서 초안", "예결산 표", "메일", "진행표·명단 양식", "기타")
+DRAFT_KINDS = ("카드뉴스", "공지문", "기획안", "집행 매뉴얼", "예결산안", "증빙 정리표", "결과보고서", "설문 문항", "메일",
+               "진행표·명단 양식", "기타")
 TODO_MARK = "[확인 필요"                                          # 원문에 없는 값은 지어내지 않고 이 표시로 비운다
+
+# 요청·업무 제목의 낱말 → 만들어야 하는 종류 (요청한 것과 다른 종류를 내면 거절)
+KIND_WORDS = (("카드뉴스", "카드뉴스"), ("카드 뉴스", "카드뉴스"), ("기획안", "기획안"), ("기획서", "기획안"),
+              ("매뉴얼", "집행 매뉴얼"), ("메뉴얼", "집행 매뉴얼"), ("예결산", "예결산안"), ("예산안", "예결산안"),
+              ("결산", "예결산안"), ("예산서", "예결산안"), ("증빙", "증빙 정리표"), ("결과보고", "결과보고서"),
+              ("결과 보고", "결과보고서"), ("공지", "공지문"), ("설문", "설문 문항"), ("메일", "메일"), ("명단", "진행표·명단 양식"))
+
+# 종류별로 반드시 있어야 하는 항목(제목 줄 '#'). 하나의 칸은 '이 중 하나' — 모르는 내용은 칸을 두고 [확인 필요]로 채운다
+KIND_SECTIONS = {
+    "기획안": (("목적", "개요", "배경"), ("일정", "기간", "일시"), ("예산",), ("역할", "담당", "인력")),
+    "집행 매뉴얼": (("준비", "사전"), ("진행", "당일", "순서", "절차"), ("역할", "담당"), ("비상", "주의", "안전", "문제")),
+    "예결산안": (("수입",), ("지출",), ("합계", "잔액", "총")),
+    "증빙 정리표": (("증빙",), ("금액", "지출")),
+    "결과보고서": (("개요",), ("결과", "성과", "진행 내용"), ("예산", "집행", "결산"), ("평가", "개선", "제언")),
+}
+TABLE_KINDS = ("예결산안", "증빙 정리표")                       # 표(| 줄)가 있어야 하는 종류
+
+
+def requested_kinds(trigger: dict, task_title: str = "") -> list[str]:
+    """요청 문구(없으면 업무 제목)가 말하는 결과물 종류. 문구가 종류를 말하면 그것을 따른다"""
+    for text in ((trigger.get("text") or ""), task_title or trigger.get("title") or ""):
+        found = [k for w, k in KIND_WORDS if w in text.replace(" ", "") or w in text]
+        if found:
+            return list(dict.fromkeys(found))
+    return []
+
+
+def structure_problem(kind: str, body: str, cards: list[dict]) -> str | None:
+    """종류에 맞는 형식인지: 카드뉴스는 3~10장, 문서는 필수 항목(제목 줄), 표 종류는 표. 문제 없으면 None"""
+    if kind == "카드뉴스":
+        if not 3 <= len(cards) <= 10:
+            return f"카드뉴스는 cards 에 3~10장을 장별로 나눠 담을 것 (지금 {len(cards)}장) — 장마다 제목과 2~5줄"
+        if any(not (c.get("title") or "").strip() or not [l for l in c.get("lines") or [] if l.strip()] for c in cards):
+            return "카드뉴스의 각 장에 제목과 본문 줄이 있어야 함"
+        return None
+    heads = " ".join(l for l in body.splitlines() if l.lstrip().startswith("#"))
+    lack = [alts[0] for alts in KIND_SECTIONS.get(kind, ()) if not any(a in heads for a in alts)]
+    if lack:
+        return f"{kind} 형식에 필요한 항목(제목 줄 '## …')이 없음: {', '.join(lack)} — 모르는 내용도 항목은 두고 [확인 필요]로 채울 것"
+    if kind in TABLE_KINDS and not any(l.strip().startswith("|") for l in body.splitlines()):
+        return f"{kind}은(는) 표('| 항목 | 금액 | …' 줄)로 정리할 것"
+    return None
+
+
+def card_text(cards: list[dict]) -> str:
+    """카드뉴스 장들을 한 덩어리 글로 (숫자 검사·Word·복사용)"""
+    return "\n\n".join(f"## {i}장. {c.get('title', '').strip()}\n" + "\n".join(l for l in c.get("lines") or [] if l.strip())
+                       for i, c in enumerate(cards, 1))
 
 
 def is_make(trigger: dict) -> bool:
@@ -339,30 +388,47 @@ def source_numbers(ws: Workspace, state: RunState) -> set[str]:
     texts = [ws.chunk(cid).text for cid in state.seen if not cid.startswith("board:") and ws.chunk(cid)]
     t = state.trigger
     task = ws.task(t.get("task_id", "")) if t.get("task_id") else None
-    texts += [t.get("text") or "", t.get("title") or "", ws.today.isoformat()]
+    texts += [t.get("text") or "", t.get("title") or "", ws.today.isoformat(), ((t.get("reference") or {}).get("body") or "")]
     if task:
         texts += [task.title, task.due or ""]
     return {n.replace(",", "").lstrip("0") or "0" for n in re.findall(r"\d[\d,]*", " ".join(texts))}
 
 
+def _derived(values: list[int], limit: int = 18) -> set[int]:
+    """원문 숫자로 계산해 나올 수 있는 값: 몇 개를 더한 합계, 두 값의 차(잔액). 예결산 표의 합계·잔액을 지어낸 것으로 보지 않기 위해"""
+    vals = sorted(set(v for v in values if v >= 1000 and not 1990 <= v <= 2100))[:limit]   # 금액만 (날짜·연도·작은 수는 빼야 아무 값이나 합으로 맞춰지지 않음)
+    sums = {0}
+    for v in vals:
+        sums |= {x + v for x in sums}
+    return {x for x in sums | {a - b for a in vals for b in vals if a > b} if x >= 1000}
+
+
 def invented_numbers(body: str, allowed: set[str]) -> list[str]:
-    """초안 본문의 두 자리 이상 숫자 중 근거 어디에도 없는 것 (금액·인원·날짜를 지어냈는지). [확인 필요 …] 안은 보지 않는다"""
+    """초안 본문의 두 자리 이상 숫자 중 근거 어디에도 없는 것 (금액·인원·날짜를 지어냈는지). [확인 필요 …] 안은 보지 않는다.
+    본문에 쓴 원문 숫자들의 합계·차(예결산 합계·잔액)는 계산값으로 인정한다"""
     plain = re.sub(r"\[확인 필요[^\]]*\]", " ", body)
-    plain = re.sub(r"(?m)^\s*(?:문항\s*)?\d{1,2}[.)]\s", " ", plain)          # 목록 번호(1. 2) 10.)는 값이 아님
+    plain = re.sub(r"(?m)^\s*(?:#+\s*)?(?:문항\s*)?\d{1,2}(?:[.)]|장\.?)\s", " ", plain)  # 목록 번호(1. 2) 10.)·'3장'은 값이 아님
+    nums = [(n, n.replace(",", "").lstrip("0") or "0") for n in re.findall(r"\d[\d,]*", plain)]
+    derived = _derived([int(k) for _, k in nums if k in allowed and len(k) <= 12])
     out = []
-    for n in re.findall(r"\d[\d,]*", plain):
-        k = n.replace(",", "").lstrip("0") or "0"
-        if len(k) >= 2 and k not in allowed and n not in out:
+    for n, k in nums:
+        if len(k) >= 2 and k not in allowed and int(k) not in derived and n not in out:
             out.append(n)
     return out
 
 
 def write_draft(ws: Workspace, state: RunState, title: str, kind: str, body: str, evidence: list[dict],
-                missing: list[str]) -> ToolResult:
-    """업무에 필요한 결과물(공지문·카드뉴스 문구·설문 문항·보고서 초안 등)의 초안. 사람이 검토해 쓴다"""
+                missing: list[str], slides: list[dict] | None = None) -> ToolResult:
+    """업무에 필요한 결과물(카드뉴스·기획안·집행 매뉴얼·예결산안·결과보고서 등)의 초안. 사람이 검토해 쓴다.
+    카드뉴스는 slides(장별 제목·줄)로 받아 화면에서 카드로 보이고 이미지로 받는다"""
     cards = [evidence_card(ws, e["chunk_id"], e["quote"]) for e in evidence]
+    slides = [{"title": c["title"].strip(), "lines": [l.strip() for l in c["lines"] if l.strip()]} for c in slides or []]
+    if kind == "카드뉴스" and not body.strip():
+        body = card_text(slides)
     state.final = {"type": "draft", "title": title.strip(), "kind": kind, "body": body.strip(), "evidence": cards,
                    "missing": [m for m in missing if m.strip()], "proposals": state.proposals}
+    if kind == "카드뉴스":
+        state.final["cards"] = slides
     return ToolResult(f"초안 작성: {kind} '{title.strip()}' (근거 {len(cards)}건, 확인 필요 {len(state.final['missing'])}건)",
                       {"title": title, "kind": kind, "chars": len(body)})
 
@@ -386,7 +452,8 @@ RUNNERS = {
     "check_consistency": lambda ws, st, a: check_consistency(ws, st, a["project"]),
     "update_task_board": lambda ws, st, a: update_task_board(ws, st, a["changes"]),
     "recommend": lambda ws, st, a: recommend(ws, st, a["items"], a.get("summary") or []),
-    "write_draft": lambda ws, st, a: write_draft(ws, st, a["title"], a["kind"], a["body"], a["evidence"], a.get("missing") or []),
+    "write_draft": lambda ws, st, a: write_draft(ws, st, a["title"], a["kind"], a["body"], a["evidence"], a.get("missing") or [],
+                                                 a.get("cards") or []),
     "request_missing_info": lambda ws, st, a: request_missing_info(ws, st, a["missing"], a["message"]),
     "abstain": lambda ws, st, a: abstain(ws, st, a["message"]),
 }
@@ -435,12 +502,17 @@ TOOL_DEFS = [
                                                                  "text": {"type": "string", "description": "한 문장 요약"},
                                                                  "chunk_id": {"type": "string"},
                                                                  "quote": {"type": "string", "description": "그 조각 원문에서 그대로 옮긴 문장"}}}}}),
-    _tool("write_draft", "업무 제작 요청일 때만: 그 업무의 결과물 초안(공지문·카드뉴스 문구·설문 문항·기획안/보고서 초안·예결산 표·메일 등)을 "
-          "바로 쓸 수 있게 완성해 낸다. 금액·날짜·인원·장소·이름은 원문에 있는 것만 쓰고, 없으면 '[확인 필요: 무엇]'으로 비운다. "
-          "evidence 에 초안이 기대는 원문(업무가 나온 곳 포함)을, missing 에 사람이 채워야 할 것을 적는다. 작업을 끝낸다.",
+    _tool("write_draft", "업무 제작 요청일 때만: 그 업무의 결과물을 요청한 종류 그대로 바로 쓸 수 있게 완성해 낸다. "
+          "카드뉴스는 cards 에 장별로(3~10장, 장마다 제목과 2~5줄, 1장은 표지), 기획안·집행 매뉴얼·예결산안·증빙 정리표·결과보고서는 "
+          "그 문서의 필수 항목을 '## 제목' 줄로 갖춰 body 에 쓴다(예결산·증빙은 표). 금액·날짜·인원·장소·이름은 원문에 있는 것만 쓰고, "
+          "없으면 '[확인 필요: 무엇]'으로 비운다. evidence 에 초안이 기대는 원문을, missing 에 사람이 채워야 할 것을 적는다. 작업을 끝낸다.",
           {"title": {"type": "string", "description": "결과물 제목"},
            "kind": {"type": "string", "enum": list(DRAFT_KINDS)},
-           "body": {"type": "string", "description": "결과물 본문 전체 (마크다운 가능, 표는 | 로)"},
+           "body": {"type": "string", "description": "결과물 본문 전체 (마크다운, 항목은 ## 제목, 표는 | 로). 카드뉴스면 게시글 본문(캡션)"},
+           "cards": {"type": "array", "description": "카드뉴스일 때만 장별 내용, 다른 종류는 빈 목록",
+                     "items": {"type": "object", "additionalProperties": False, "required": ["title", "lines"],
+                               "properties": {"title": {"type": "string"},
+                                              "lines": {"type": "array", "items": {"type": "string"}}}}},
            "evidence": _EVID,
            "missing": {"type": "array", "items": {"type": "string"}, "description": "원문에 없어 [확인 필요]로 비운 것"}}),
     _tool("request_missing_info", "자료에 아직 없거나 정해지지 않아 답할 수 없을 때, 무엇이 필요한지 구체적으로 요청한다. 작업을 끝낸다.",

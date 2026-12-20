@@ -37,6 +37,25 @@
 
 <div class="layout">
 <div>
+<section id="deliverables">
+  <h2 class="h2">작업물 <a class="small muted" href="/deliverables">모두 보기</a></h2>
+  <ul class="list deliv-list" data-testid="deliverables">
+    {% for x in d.deliverables %}
+    <li data-testid="deliverable-item"><a href="/deliverables/{{ x.id }}" class="grow"><span class="pill">{{ x.kind }}</span> {{ x.title }}</a>
+      <span class="pill st-{{ x.status }}">{{ DELIV_STATUS[x.status] }}</span>
+      <span class="muted small">{{ x.updated_by or '' }} · {{ x.updated_at | ago }}</span></li>
+    {% else %}<li class="muted small">아직 없습니다. 에이전트 초안을 올리거나 직접 쓰세요.</li>{% endfor %}
+  </ul>
+  <details class="new-deliv"><summary class="small">+ 작업물 직접 쓰기</summary>
+    <form method="post" action="/tasks/{{ t.id }}/deliverables" class="tform" data-testid="deliverable-new">
+      <label class="wide">제목<input name="title" required maxlength="200" placeholder="예: 사물함 정리 집행 매뉴얼"></label>
+      <label>종류<select name="kind">{% for k in DELIV_KINDS %}<option>{{ k }}</option>{% endfor %}</select></label>
+      <label class="wide">내용<textarea name="body" rows="8" placeholder="## 항목 제목&#10;- 글머리&#10;| 표 | 칸 |"></textarea></label>
+      <button class="btn primary">올리기</button>
+    </form>
+  </details>
+</section>
+
 <section id="checklist">
   <h2 class="h2">체크리스트</h2>
   <ul class="list checklist" data-testid="checklist">
@@ -97,7 +116,7 @@
               {% endif %}
             </li>{% endfor %}</ol>
           {% if f.dropped_by_feedback %}<p class="muted small" data-testid="dropped-note">이전에 ‘이미 했음’·‘관련 없음’으로 표시한 항목 {{ f.dropped_by_feedback }}개는 다시 넣지 않았습니다.</p>{% endif %}
-        {% elif f.type == 'draft' %}{{ draft_view(f, x.run.id, links) }}
+        {% elif f.type == 'draft' %}{{ draft_view(f, x.run.id, links, d.delivered_runs.get(x.run.id)) }}
         {% elif f.type == 'request_missing_info' %}
           <p>{{ f.message }}</p><ul>{% for m in f.missing %}<li>{{ m }}</li>{% endfor %}</ul>
         {% else %}<p>{{ f.message }}</p>{% endif %}
@@ -117,7 +136,10 @@
   {% else %}<li class="muted small">아직 기록이 없습니다.</li>{% endfor %}
   </ol>
   <form method="post" action="/tasks/{{ t.id }}/help" class="card composer" data-busy="에이전트가 근거를 찾는 중…" data-testid="task-help">
-    <textarea name="text" rows="2" maxlength="2000" placeholder="예: 카드뉴스 문구 만들어 줘 · 설문 선택지 짜 줘 · 견적은 몇 곳 받아야 해?" data-testid="task-help-input"></textarea>
+    <textarea name="text" rows="2" maxlength="2000" placeholder="예: 카드뉴스 만들어 줘 · 기획안 써 줘 · 집행 매뉴얼 만들어 줘 · 예결산안 작성해 줘 · 견적은 몇 곳 받아야 해?" data-testid="task-help-input"></textarea>
+    {% if d.all_deliverables %}<label class="small ref-pick">참고할 작업물 (만들어 달라기에만)
+      <select name="ref" data-testid="task-ref"><option value="">없음</option>
+        {% for x in d.all_deliverables %}<option value="{{ x.id }}">{{ x.kind }} · {{ x.title }}</option>{% endfor %}</select></label>{% endif %}
     <div class="row wrap">
       <button class="btn primary" name="mode" value="make" data-busy="에이전트가 만드는 중…" data-testid="task-make-submit" title="비워 두면 이 업무의 결과물을 알아서 만듭니다">에이전트에게 만들어 달라기</button>
       <button class="btn" data-testid="task-help-submit" title="비워 두면 이 업무에 필요한 근거·주의점·참고 자료">근거 묻기</button>

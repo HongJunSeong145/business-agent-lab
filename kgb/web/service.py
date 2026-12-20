@@ -38,8 +38,9 @@ from kgb.ingest.chunk import Chunk, chunk_document, detect_doc_date, detect_doc_
 from kgb.ingest.parse import ParsedDoc, UnsupportedFormat, parse_file
 
 from . import collab
+from . import deliverables as deliv
 from .collab import log
-from .db import AgentRun, AgentStep, DocVersion, Document, Feedback, Project, Proposal, TaskRow
+from .db import AgentRun, AgentStep, Deliverable, DocVersion, Document, Feedback, Project, Proposal, TaskRow
 
 READ = {".pdf", ".docx", ".xlsx", ".hwpx", ".txt", ".md"}            # 에이전트가 읽는 형식
 STORE_ONLY = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pptx"}      # 보관만 (포스터·카드뉴스·발표 자료): 사업 폴더에서 보고 내려받기
@@ -473,7 +474,7 @@ def dept_data(db: Session, dept: str) -> dict:
             if r.trigger.get("type") == "task" and r.trigger.get("task_id") in ids][:6]
     pending = collab.pending_proposals(db, dept)
     return {"dept": dept, "today": t0, "groups": groups, "stages": STAGES, "runs": runs, "pending": pending,
-            "open": sum(t.status != "done" for t in tasks)}
+            "open": sum(t.status != "done" for t in tasks), "deliverables": deliv.for_tasks(db, [t.id for t in tasks])}
 
 
 def task_data(db: Session, tid: int) -> dict | None:
@@ -492,7 +493,10 @@ def task_data(db: Session, tid: int) -> dict | None:
             "due_label": collab.due_label(t.due, today())[1], "source": evidence_card(ws, *src) if src else None,
             "runs": runs, "checklist": items, "progress": collab.progress(t, items), "thread": thread,
             "in_checklist": {(c.run_id, c.text) for c in items},
-            "feedback": feedback_for(db, [x["run"].id for x in thread if x["run"]])}
+            "feedback": feedback_for(db, [x["run"].id for x in thread if x["run"]]),
+            "deliverables": deliv.for_tasks(db, [t.id]).get(t.id, []),
+            "delivered_runs": {d.run_id: d.id for d in db.scalars(select(Deliverable).where(Deliverable.run_id.isnot(None)))},
+            "all_deliverables": deliv.all_recent(db, 100)}
 
 
 def doc_for_chunk(db: Session, chunk_id: str) -> Document | None:
@@ -607,7 +611,11 @@ def draft_docx(final: dict) -> bytes:
                     t.cell(i, j).text = c.strip()
         rows.clear()
 
-    for line in (final.get("body") or "").splitlines():
+    body = final.get("body") or ""
+    if final.get("cards"):                                   # 카드뉴스: 장별 문구 + 게시글(캡션)
+        from kgb.agent.tools import card_text
+        body = card_text(final["cards"]) + ("\n\n## 게시글\n" + body if body else "")
+    for line in body.splitlines():
         s = line.rstrip()
         if s.strip().startswith("|"):
             rows.append(s.strip().strip("|").split("|"))

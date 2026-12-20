@@ -31,6 +31,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup, escape
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -39,11 +40,12 @@ from kgb.groups import COMMON
 from kgb.ingest.parse import UnsupportedFormat
 
 from . import collab
+from . import deliverables as deliv
 from . import purge
 from . import contacts as contacts_svc
 from . import service
 from .auth import COOKIE, MAX_AGE, make_cookie, read_cookie, verify_password
-from .db import AgentRun, ChecklistItem, DocVersion, Document, Feedback, Proposal, SessionLocal, TaskChange, TaskRow, Trash, User, init_db
+from .db import AgentRun, ChecklistItem, Deliverable, DocVersion, Document, Feedback, Proposal, SessionLocal, TaskChange, TaskRow, Trash, User, init_db
 
 HERE = Path(__file__).resolve().parent
 TYPE_KO = service.DOC_TYPES
@@ -134,6 +136,62 @@ def purge_label() -> str:
 
 
 templates.env.globals["purge_label"] = purge_label
+templates.env.globals.update(DELIV_STATUS=deliv.STATUS, DELIV_KINDS=deliv.KINDS)
+
+
+def md(text: str | None) -> Markup:
+    """작업물 본문(마크다운 일부)을 화면용 HTML 로: # 제목, - 글머리, 1. 번호, | 표 |, > 인용, **굵게**, ---.
+    먼저 전부 이스케이프하므로 사람이 쓴 글에 태그가 있어도 실행되지 않는다"""
+    import re as _re
+    out: list[str] = []
+    rows: list[list[str]] = []
+    lst: list[str] = []
+
+    def inline(x: str) -> str:
+        return _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", str(escape(x)))
+
+    def flush():
+        if rows:
+            body = [r for r in rows if not all(_re.fullmatch(r"\s*:?-{2,}:?\s*", c) for c in r)]
+            if body:
+                head, rest = body[0], body[1:]
+                out.append("<div class='md-table'><table><thead><tr>" + "".join(f"<th>{inline(c.strip())}</th>" for c in head)
+                           + "</tr></thead><tbody>" + "".join("<tr>" + "".join(f"<td>{inline(c.strip())}</td>" for c in r) + "</tr>"
+                                                              for r in rest) + "</tbody></table></div>")
+            rows.clear()
+        if lst:
+            out.append("<ul>" + "".join(f"<li>{x}</li>" for x in lst) + "</ul>")
+            lst.clear()
+
+    for line in (text or "").splitlines():
+        s2 = line.rstrip()
+        if s2.strip().startswith("|"):
+            if lst:
+                out.append("<ul>" + "".join(f"<li>{x}</li>" for x in lst) + "</ul>"); lst.clear()
+            rows.append(s2.strip().strip("|").split("|"))
+            continue
+        m_li = _re.match(r"\s*(?:[-*•]|\d{1,2}[.)])\s+(.*)", s2)
+        if m_li:
+            if rows:
+                flush()
+            lst.append(inline(m_li.group(1)))
+            continue
+        flush()
+        m = _re.match(r"(#{1,4})\s+(.*)", s2)
+        if m:
+            lv = min(len(m.group(1)) + 1, 4)
+            out.append(f"<h{lv}>{inline(m.group(2))}</h{lv}>")
+        elif _re.fullmatch(r"\s*-{3,}\s*", s2):
+            out.append("<hr>")
+        elif s2.lstrip().startswith(">"):
+            out.append(f"<blockquote>{inline(s2.lstrip()[1:].strip())}</blockquote>")
+        elif s2.strip():
+            out.append(f"<p>{inline(s2)}</p>")
+    flush()
+    return Markup("\n".join(out))
+
+
+templates.env.filters["md"] = md
 
 
 def page(request: Request, name: str, status_code: int = 200, **ctx):
@@ -363,7 +421,9 @@ def run_view(rid: int, request: Request, user: str = Depends(current_user), db: 
     if hint:                                            # 이미 그 종류로 바꿨으면 알림을 내린다
         d = db.get(Document, hint.get("doc_id") or 0)
         hint = hint if d and d.doc_type != hint["doc_type"] else None
-    return page(request, "run.html", run=run, proposals=props, links=_doc_links(db, run.final), feedback=fb, type_hint=hint)
+    delivered = db.scalar(select(Deliverable.id).where(Deliverable.run_id == rid))
+    return page(request, "run.html", run=run, proposals=props, links=_doc_links(db, run.final), feedback=fb, type_hint=hint,
+                delivered=delivered)
 
 
 @app.get("/runs/{rid}/draft.docx")
@@ -377,6 +437,84 @@ def run_draft_docx(rid: int, user: str = Depends(current_user), db: Session = De
     data = service.draft_docx(f)
     name = f"{(f.get('title') or '초안')[:60]}.docx"
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+# ── 작업물 (업무에 올린 결과물, 노션 페이지처럼) ──
+@app.post("/runs/{rid}/deliver")
+def run_deliver(rid: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    """에이전트 초안을 그 업무의 작업물로 올린다"""
+    run = db.get(AgentRun, rid) or _404()
+    d = deliv.from_run(db, run, who(request, user))
+    return RedirectResponse(f"/deliverables/{d.id}", status_code=303)
+
+
+@app.post("/tasks/{tid}/deliverables")
+def deliverable_new(tid: int, request: Request, title: str = Form(""), kind: str = Form("기타"), body: str = Form(""),
+                    user: str = Depends(current_user), db: Session = Depends(get_db)):
+    t = db.get(TaskRow, tid) or _404()
+    d = deliv.create(db, t, title, kind, body, who(request, user))
+    return RedirectResponse(f"/deliverables/{d.id}", status_code=303)
+
+
+@app.get("/deliverables", response_class=HTMLResponse)
+def deliverable_list(request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    items = deliv.all_recent(db)
+    tasks = {t.id: t for t in db.scalars(select(TaskRow).where(TaskRow.id.in_([x.task_id for x in items])))}
+    return page(request, "deliverables.html", items=items, tasks=tasks)
+
+
+@app.get("/deliverables/{did}", response_class=HTMLResponse)
+def deliverable_view(did: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d = db.get(Deliverable, did) or _404()
+    t = db.get(TaskRow, d.task_id)
+    all_tasks = db.scalars(select(TaskRow).order_by(TaskRow.department, TaskRow.due)).all()
+    src = db.get(Deliverable, d.copied_from) if d.copied_from else None
+    run = db.get(AgentRun, d.run_id) if d.run_id else None
+    from kgb.agent.tools import card_text
+    return page(request, "deliverable.html", d=d, t=t, all_tasks=all_tasks, src=src, run=run, full=deliv.full_text(d),
+                cards_src=card_text(d.cards) if d.cards else "")
+
+
+@app.post("/deliverables/{did}/edit")
+def deliverable_edit(did: int, request: Request, title: str = Form(""), kind: str = Form("기타"), body: str = Form(""),
+                     cards: str = Form(""), user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d = db.get(Deliverable, did) or _404()
+    deliv.update(db, d, title, kind, body, cards, who(request, user))
+    return RedirectResponse(f"/deliverables/{did}", status_code=303)
+
+
+@app.post("/deliverables/{did}/status")
+def deliverable_status(did: int, request: Request, status: str = Form(...), user: str = Depends(current_user),
+                       db: Session = Depends(get_db)):
+    d = db.get(Deliverable, did) or _404()
+    deliv.set_status(db, d, status, who(request, user))
+    return RedirectResponse(f"/deliverables/{did}", status_code=303)
+
+
+@app.post("/deliverables/{did}/copy")
+def deliverable_copy(did: int, request: Request, task_id: int = Form(...), user: str = Depends(current_user),
+                     db: Session = Depends(get_db)):
+    d = db.get(Deliverable, did) or _404()
+    target = db.get(TaskRow, task_id) or _404()
+    n = deliv.copy_to(db, d, target, who(request, user))
+    return RedirectResponse(f"/deliverables/{n.id}", status_code=303)
+
+
+@app.post("/deliverables/{did}/delete")
+def deliverable_delete(did: int, request: Request, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d = db.get(Deliverable, did) or _404()
+    tid = deliv.delete(db, d, who(request, user))
+    return RedirectResponse(f"/tasks/{tid}" if db.get(TaskRow, tid) else "/deliverables", status_code=303)
+
+
+@app.get("/deliverables/{did}/file.docx")
+def deliverable_docx(did: int, user: str = Depends(current_user), db: Session = Depends(get_db)):
+    d = db.get(Deliverable, did) or _404()
+    from urllib.parse import quote
+    name = f"{d.title[:60]}.docx"
+    return Response(service.draft_docx(deliv.as_final(d)),
+                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
 
@@ -690,8 +828,8 @@ def task_change_revert(tid: int, cid: int, request: Request, user: str = Depends
 
 
 @app.post("/tasks/{tid}/help")
-def task_help(request: Request, tid: int, text: str = Form(""), mode: str = Form(""), user: str = Depends(current_user),
-              db: Session = Depends(get_db)):
+def task_help(request: Request, tid: int, text: str = Form(""), mode: str = Form(""), ref: str = Form(""),
+              user: str = Depends(current_user), db: Session = Depends(get_db)):
     """업무 안에서 에이전트 부르기: 요청 문구가 없으면 '이 업무에 필요한 근거·주의점·참고 자료'.
     mode=make 면 '만들어 줘' — 에이전트가 근거를 읽고 이 업무의 결과물 초안(공지문·카드뉴스 문구·설문 문항 등)을 쓴다.
     에이전트는 이 업무의 진행 상황(체크리스트·최근 메모)도 관찰로 받는다. 답은 업무 스레드에 붙는다"""
@@ -699,12 +837,16 @@ def task_help(request: Request, tid: int, text: str = Form(""), mode: str = Form
     text = text.strip()
     me = who(request, user)
     make = mode == "make" or wants_draft(text)
+    rd = db.get(Deliverable, int(ref)) if make and ref.isdigit() else None   # '참고할 작업물' — 구성·말투·값을 참고해 새로 만든다
     if text or make:
-        collab.log(db, me, "comment", f"@에이전트 {'만들어 줘: ' if make else ''}{text or t.title}", t.department, t.id)
+        collab.log(db, me, "comment", f"@에이전트 {'만들어 줘: ' if make else ''}{text or t.title}"
+                   + (f" (참고: {rd.title})" if rd else ""), t.department, t.id)
     trig = {"type": "task", "task_id": f"T{t.id}", "text": text, "title": t.title, "department": t.department,
             "context": collab.agent_context(db, t)}
     if make:
         trig["mode"] = "make"
+        if rd:
+            trig["reference"] = deliv.reference(rd)
     run = service.run_and_save(db, trig, user)
     a = collab.log(db, "에이전트", "agent", _result_ko(run), t.department, t.id, run.id)
     db.commit()

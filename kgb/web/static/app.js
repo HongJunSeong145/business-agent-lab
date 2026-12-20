@@ -78,3 +78,46 @@ document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("clic
   try { await navigator.clipboard.writeText(el.textContent); b.textContent = "복사됨"; }
   catch { const r = document.createRange(); r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r); }
 }));
+
+// 카드뉴스 → PNG (1080×1080). 화면의 카드 내용(data-card)을 캔버스에 그려 장마다 내려받는다. 외부 라이브러리 없이
+function cnWrap(ctx, text, max) {
+  const out = []; let line = "";
+  for (const ch of String(text)) {
+    if (ctx.measureText(line + ch).width > max && line) { out.push(line); line = ch.trim() ? ch : ""; }
+    else line += ch;
+  }
+  if (line) out.push(line);
+  return out;
+}
+function cnDraw(card, no, total) {
+  const S = 1080, P = 96, cv = document.createElement("canvas"); cv.width = cv.height = S;
+  const ctx = cv.getContext("2d"), cover = no === 1;
+  const font = '-apple-system, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif';
+  ctx.fillStyle = cover ? "#862633" : "#ffffff"; ctx.fillRect(0, 0, S, S);
+  if (!cover) { ctx.fillStyle = "#862633"; ctx.fillRect(0, 0, S, 18); }
+  ctx.fillStyle = cover ? "rgba(255,255,255,.75)" : "#b39256"; ctx.font = `600 34px ${font}`;
+  ctx.fillText(`${no} / ${total}`, P, P + 10);
+  let y = cover ? 360 : 230;
+  ctx.fillStyle = cover ? "#ffffff" : "#862633"; ctx.font = `800 ${cover ? 76 : 62}px ${font}`;
+  for (const l of cnWrap(ctx, card.title || "", S - P * 2)) { ctx.fillText(l, P, y); y += cover ? 96 : 80; }
+  y += 30; ctx.fillStyle = cover ? "#ffffff" : "#1d1d1f"; ctx.font = `500 42px ${font}`;
+  for (const para of card.lines || []) {
+    for (const l of cnWrap(ctx, para, S - P * 2)) { if (y > S - 150) break; ctx.fillText(l, P, y); y += 60; }
+    y += 14;
+  }
+  ctx.fillStyle = cover ? "rgba(255,255,255,.8)" : "#6e6e73"; ctx.font = `600 30px ${font}`;
+  ctx.fillText("석원경상관 학생회", P, S - P + 20);
+  return cv;
+}
+document.querySelectorAll("[data-cn-png]").forEach((b) => b.addEventListener("click", () => {
+  const box = b.previousElementSibling, name = (b.dataset.cnPng || "카드뉴스").slice(0, 40);
+  box.querySelectorAll("[data-card]").forEach((fig, i) => {
+    const cv = cnDraw(JSON.parse(fig.dataset.card), +fig.dataset.no, +fig.dataset.total);
+    setTimeout(() => cv.toBlob((blob) => {
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+      a.download = `${name}_${String(i + 1).padStart(2, "0")}.png`; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }, "image/png"), i * 350);
+  });
+  b.textContent = "내려받는 중…"; setTimeout(() => { b.textContent = "카드 이미지 다시 받기"; }, 1500);
+}));

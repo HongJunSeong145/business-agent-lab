@@ -1,5 +1,5 @@
 // 서비스 워커: 화면 껍데기(CSS·JS·아이콘)만 캐시한다. 업무 데이터는 항상 서버에서 받는다(오래된 할 일을 보여 주지 않기 위해).
-const CACHE = "kgb-shell-v20";
+const CACHE = "kgb-shell-v21";
 const SHELL = ["/static/style.css", "/static/app.js", "/static/icon.svg", "/static/icon-192.png"];
 
 self.addEventListener("install", (e) => {

@@ -36,6 +36,7 @@
           {% if x.state == 'overdue' %}<span class="warn">· 기한 지남</span>{% elif x.state == 'soon' %}· 이번 주{% endif %}
           {% if t.assignee %}· {{ t.assignee }}{% endif %}</span>
         <span class="row">{{ bar(x.progress.pct) }}</span>
+        {% set ds = d.deliverables.get(t.id, []) %}{% if ds %}<span class="muted small" data-testid="dept-deliv">작업물 {{ ds | length }}{% set ok = ds | selectattr('status', 'equalto', 'approved') | list | length %}{% if ok %} · 완료 확인 {{ ok }}{% endif %}</span>{% endif %}
       </a>
       </div>
       {% else %}<p class="muted small">—</p>{% endfor %}

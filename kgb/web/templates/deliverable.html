@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "macros.html" import cards_view %}
+{% block title %}{{ d.title }} · KGB_Agent{% endblock %}
+{% block body %}
+<p class="muted small">{% if t %}<a href="/depts/{{ t.department | urlencode }}">← {{ t.department }}</a> · <a href="/tasks/{{ t.id }}">업무 T{{ t.id }} {{ t.title }}</a>{% else %}<a href="/deliverables">← 작업물</a>{% endif %}</p>
+<h1 class="h1" data-testid="deliv-title">{{ d.title }}</h1>
+<div class="row wrap deliv-meta">
+  <span class="pill">{{ d.kind }}</span>
+  <span class="pill st-{{ d.status }}" data-testid="deliv-status">{{ DELIV_STATUS[d.status] }}</span>
+  <span class="muted small">{{ d.created_by or '' }} 작성{% if d.updated_by and d.updated_at != d.created_at %} · {{ d.updated_by }} 수정 {{ d.updated_at | ago }}{% endif %}
+    {% if d.approved_by %} · {{ d.approved_by }} 완료 확인 {{ d.approved_at.strftime('%m/%d %H:%M') }}{% endif %}
+    {% if run %} · <a href="/runs/{{ run.id }}">에이전트 초안 #{{ run.id }}에서</a>{% endif %}
+    {% if src %} · <a href="/deliverables/{{ src.id }}">‘{{ src.title }}’ 참고</a>{% endif %}</span>
+</div>
+
+<div class="row wrap deliv-actions">
+  {% if d.status == 'draft' %}
+  <form method="post" action="/deliverables/{{ d.id }}/status" class="inline"><input type="hidden" name="status" value="review"><button class="btn small" data-testid="deliv-review">검토 요청</button></form>
+  {% endif %}
+  {% if d.status != 'approved' %}
+  <form method="post" action="/deliverables/{{ d.id }}/status" class="inline" onsubmit="return confirm('완료 확인하면 이 업무도 ‘완료’가 됩니다. 진행할까요?')"><input type="hidden" name="status" value="approved"><button class="btn small primary" data-testid="deliv-approve">완료 확인</button></form>
+  {% else %}
+  <form method="post" action="/deliverables/{{ d.id }}/status" class="inline"><input type="hidden" name="status" value="draft"><button class="btn small" data-testid="deliv-reopen">다시 작성 중으로</button></form>
+  {% endif %}
+  <button type="button" class="btn small" data-copy="deliv-text" data-testid="deliv-copy">글 복사</button>
+  <a class="btn small" href="/deliverables/{{ d.id }}/file.docx" data-testid="deliv-docx">Word로 받기</a>
+</div>
+<pre hidden id="deliv-text">{{ full }}</pre>
+
+<article class="card deliv-page" data-testid="deliv-page">
+  {% if d.cards %}{{ cards_view(d.cards, d.title) }}{% if d.body %}<h3 class="h3">게시글</h3>{% endif %}{% endif %}
+  <div class="md">{{ d.body | md }}</div>
+</article>
+
+<details class="card deliv-edit" {{ 'open' if not d.body and not d.cards }}><summary><b>편집</b></summary>
+  <form method="post" action="/deliverables/{{ d.id }}/edit" class="tform" data-testid="deliv-edit">
+    <label class="wide">제목<input name="title" required maxlength="200" value="{{ d.title }}"></label>
+    <label>종류<select name="kind">{% for k in DELIV_KINDS %}<option {{ 'selected' if k == d.kind }}>{{ k }}</option>{% endfor %}</select></label>
+    {% if d.kind == '카드뉴스' %}
+    <label class="wide">카드 (## 로 장을 나눕니다)<textarea name="cards" rows="12" data-testid="deliv-cards">{{ cards_src }}</textarea></label>
+    {% endif %}
+    <label class="wide">{{ '게시글' if d.kind == '카드뉴스' else '내용' }} (## 항목, - 글머리, | 표 |)<textarea name="body" rows="16" data-testid="deliv-body">{{ d.body }}</textarea></label>
+    <button class="btn primary">저장</button>
+  </form>
+</details>
+
+<section class="card">
+  <h2 class="h3">이걸 참고해서 다른 업무에서 만들기</h2>
+  <form method="post" action="/deliverables/{{ d.id }}/copy" class="row wrap" data-testid="deliv-copy-to">
+    <select name="task_id" aria-label="복사할 업무">
+      {% for x in all_tasks %}<option value="{{ x.id }}" {{ 'selected' if t and x.id == t.id }}>{{ x.department }} · {{ x.title }}</option>{% endfor %}
+    </select>
+    <button class="btn small">참고본 만들기</button>
+  </form>
+  <p class="muted small">고쳐 쓸 수 있는 참고본이 그 업무에 생깁니다. 에이전트에게 맡기려면 그 업무 화면에서 ‘참고할 작업물’로 고르세요.</p>
+</section>
+
+<form method="post" action="/deliverables/{{ d.id }}/delete" onsubmit="return confirm('이 작업물을 지울까요? 되돌릴 수 없습니다.')"><button class="link small warn" data-testid="deliv-delete">작업물 삭제</button></form>
+{% endblock %}

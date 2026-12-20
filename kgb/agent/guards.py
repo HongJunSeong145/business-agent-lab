@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-from .tools import DRAFT_KINDS, RUNNERS, SUMMARY_KINDS, TERMINAL, RunState, invented_numbers, is_make, source_numbers, verify_quote
+from .tools import card_text, requested_kinds, structure_problem, DRAFT_KINDS, RUNNERS, SUMMARY_KINDS, TERMINAL, RunState, invented_numbers, is_make, source_numbers, verify_quote
 from .workspace import Workspace
 
 MAX_STEPS = 6
@@ -79,7 +79,7 @@ def _check_recommend(args: dict, state: RunState, ws: Workspace) -> str | None:
 def _check_draft(args: dict, state: RunState, ws: Workspace) -> str | None:
     if not is_make(state.trigger):
         return "write_draft 는 업무 화면의 제작 요청에서만 쓸 수 있음 — recommend 로 답할 것"
-    if not (args.get("body") or "").strip() or not (args.get("title") or "").strip():
+    if not (args.get("title") or "").strip() or not ((args.get("body") or "").strip() or args.get("cards")):
         return "초안 제목과 본문이 비어 있음"
     if args.get("kind") not in DRAFT_KINDS:
         return f"초안 종류는 {', '.join(DRAFT_KINDS)} 중 하나"
@@ -92,7 +92,14 @@ def _check_draft(args: dict, state: RunState, ws: Workspace) -> str | None:
             return f"근거 '{cid}'는 이번 작업에서 확인한 자료가 아님"
         if not verify_quote(ws, cid, quote):
             return f"인용문이 '{cid}' 원문에 없음: \"{quote[:40]}\" — 원문 그대로 옮길 것"
-    bad = invented_numbers(args["body"], source_numbers(ws, state))
+    task = ws.task(state.trigger.get("task_id", "")) if state.trigger.get("task_id") else None
+    want = requested_kinds(state.trigger, task.title if task else "")
+    if want and args["kind"] not in want:
+        return f"요청한 결과물은 {' 또는 '.join(want)} — kind 를 그것으로 하고 그 형식대로 만들 것 (지금 '{args['kind']}')"
+    prob = structure_problem(args["kind"], args.get("body") or "", args.get("cards") or [])
+    if prob:
+        return prob
+    bad = invented_numbers(args["body"] + "\n" + card_text(args.get("cards") or []), source_numbers(ws, state))
     if bad:
         return (f"초안의 숫자 {', '.join(bad[:5])} 가 본 원문 어디에도 없음 — 원문에 있는 값만 쓰고, "
                 "모르는 금액·인원·날짜는 '[확인 필요: 무엇]'으로 비울 것")

@@ -197,6 +197,27 @@ class TaskChange(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 
+class Deliverable(Base):
+    """작업물: 업무에 올린 결과물(카드뉴스·기획안·집행 매뉴얼·예결산안·증빙 정리표·결과보고서 등). 에이전트 초안에서 올리거나 직접 쓴다.
+    국서가 고쳐 쓰고(수정 기록은 업무 스레드), 다른 업무로 복사해 참고하고, '완료 확인'하면 업무도 완료가 된다"""
+    __tablename__ = "kgb2_deliverables"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(32), default="기타")
+    body: Mapped[str] = mapped_column(Text, default="")                         # 마크다운 (## 항목, | 표)
+    cards: Mapped[list | None] = mapped_column(JSON, nullable=True)            # 카드뉴스 장: [{title, lines}]
+    status: Mapped[str] = mapped_column(String(16), default="draft")           # draft 작성 중 | review 검토 요청 | approved 완료 확인
+    run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)         # 어느 에이전트 초안에서 왔는지
+    copied_from: Mapped[int | None] = mapped_column(Integer, nullable=True)    # 어느 작업물을 참고해 복사했는지
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class Trash(Base):
     """휴지통: 지운 자료·업무를 '그 행들의 사본 + 바뀐 값 기록'으로 보관한다. 본 표에서는 지우므로 다른 화면·검색은 손대지 않아도 된다.
     purge_after 가 지나면 자동으로 영구 삭제. 복구하면 같은 id 로 다시 넣는다"""

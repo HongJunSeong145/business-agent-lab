@@ -427,39 +427,83 @@ def _make_ws():
     return ws, t, src, day
 
 
+CARDS = [{"title": "기말고사 간식 나눔 '꿀잠 키트'", "lines": ["시험 기간, 학생회가 간식을 준비했어요!"]},
+         {"title": "언제·어디서", "lines": ["12월 9일(수) 12:00부터 소진 시까지", "데모관 1층 로비"]},
+         {"title": "어떻게 받나요", "lines": ["120인분 · 1인 1개", "학생증 확인", "문의: [확인 필요: 문의 창구]"]}]
+
+
 def test_claude_writes_a_grounded_draft_and_a_made_up_number_is_blocked():
     ws, t, src, day = _make_ws()
-    good = ("# 기말고사 간식 나눔 '꿀잠 키트'\n시험 기간, 학생회가 간식을 준비했어요!\n"
-            "- 일시: 12월 9일(수) 12:00부터 소진 시까지\n- 장소: 데모관 1층 로비\n- 수량: 120인분 (1인 1개, 학생증 확인)\n"
-            "- 문의: [확인 필요: 문의 창구]")
     ev = [{"chunk_id": src[0], "quote": src[1]}, {"chunk_id": day.chunk_id, "quote": "12월 9일(수) 12:00부터 소진 시까지 데모관 1층 로비에서 간식 키트 배부"}]
+    bad_cards = [dict(c) for c in CARDS]
+    bad_cards[2] = {"title": "어떻게 받나요", "lines": ["150인분, 1인 3,000원 상당"]}
     client = FakeClient([
         ("read_document", {"filename": M14, "reason": "업무가 나온 회의록을 먼저 읽음"}),
-        ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스 문구", "body": good.replace("120인분", "150인분, 1인 3,000원"),
-                         "evidence": ev, "missing": [], "reason": "초안"}),                          # 원문에 없는 숫자 → 차단
-        ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스 문구", "body": good, "evidence": ev,
-                         "missing": ["문의 창구"], "reason": "숫자를 원문 값으로 고침"}),
+        ("write_draft", {"title": "꿀잠 키트 안내", "kind": "공지문", "body": "간식 나눔 안내", "cards": [],
+                         "evidence": ev, "missing": [], "reason": "공지로"}),                         # 카드뉴스를 달랬는데 공지문 → 차단
+        ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스", "body": "캡션", "cards": bad_cards,
+                         "evidence": ev, "missing": [], "reason": "초안"}),                            # 원문에 없는 숫자 → 차단
+        ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스", "body": "시험 기간 간식 나눔! 자세한 건 카드에서", "cards": CARDS,
+                         "evidence": ev, "missing": ["문의 창구"], "reason": "숫자를 원문 값으로 고침"}),
     ])
-    st = run_agent(ws, {"type": "task", "task_id": t.id, "text": "카드뉴스 문구 만들어 줘", "mode": "make"}, ClaudePolicy(client=client))
-    assert [s["status"] for s in st.steps] == ["ok", "blocked", "ok"]
-    assert "150" in st.steps[1]["result"] and "3,000" in st.steps[1]["result"] and "[확인 필요" in st.steps[1]["result"]
+    st = run_agent(ws, {"type": "task", "task_id": t.id, "text": "카드뉴스 만들어 줘", "mode": "make"}, ClaudePolicy(client=client))
+    assert [s["status"] for s in st.steps] == ["ok", "blocked", "blocked", "ok"]
+    assert "카드뉴스" in st.steps[1]["result"]
+    assert "150" in st.steps[2]["result"] and "3,000" in st.steps[2]["result"] and "[확인 필요" in st.steps[2]["result"]
     f = st.final
-    assert f["type"] == "draft" and f["kind"] == "카드뉴스 문구" and "120인분" in f["body"] and f["missing"] == ["문의 창구"]
+    assert f["type"] == "draft" and f["kind"] == "카드뉴스" and len(f["cards"]) == 3 and f["missing"] == ["문의 창구"]
+    assert f["cards"][2]["lines"][0] == "120인분 · 1인 1개"
     assert {e["file"] for e in f["evidence"]} == {M14}
-    assert "제작 요청" in client.sent[0][0]["content"][0]["text"]          # 관찰에 제작 요청임을 알렸다
+    obs = client.sent[0][0]["content"][0]["text"]
+    assert "제작 요청" in obs and "만들 것: 카드뉴스" in obs          # 관찰에 제작 요청과 만들 종류를 알렸다
 
 
 def test_draft_needs_a_make_request_and_real_quotes():
     ws, t, src, day = _make_ws()
-    st = RunState({"type": "task", "task_id": t.id, "text": "카드뉴스 문구 만들어 줘", "mode": "make"}, brain="llm")
+    st = RunState({"type": "task", "task_id": t.id, "text": "공지문 만들어 줘", "mode": "make"}, brain="llm")
     st.seen[src[0]] = src[1]
-    args = {"title": "x", "kind": "카드뉴스 문구", "body": "간식 나눔", "missing": []}
+    args = {"title": "x", "kind": "공지문", "body": "간식 나눔", "cards": [], "missing": []}
     assert check("write_draft", {**args, "evidence": []}, st, ws).startswith("초안이 기대는 원문 근거가 없음")
     assert "원문에 없음" in check("write_draft", {**args, "evidence": [{"chunk_id": src[0], "quote": "학생회비 2만 원 인상"}]}, st, ws)
     assert "확인한 자료가 아님" in check("write_draft", {**args, "evidence": [{"chunk_id": day.chunk_id, "quote": "간식 키트 배부"}]}, st, ws)
     assert check("write_draft", {**args, "evidence": [{"chunk_id": src[0], "quote": src[1]}]}, st, ws) is None
+    ok_ev = [{"chunk_id": src[0], "quote": src[1]}]
+    st.trigger = {"type": "task", "task_id": t.id, "text": "기획안 써 줘", "mode": "make"}            # 기획안을 달라면 기획안 항목까지
+    assert "요청한 결과물은 기획안" in check("write_draft", {**args, "evidence": ok_ev}, st, ws)
+    assert "필요한 항목" in check("write_draft", {**args, "kind": "기획안", "evidence": ok_ev}, st, ws)
     st.trigger = {"type": "task", "task_id": t.id, "text": "근거 알려 줘"}                     # 제작 요청이 아니면 초안 금지
     assert "제작 요청에서만" in check("write_draft", {**args, "evidence": [{"chunk_id": src[0], "quote": src[1]}]}, st, ws)
+
+
+def test_each_kind_must_come_out_in_its_own_form():
+    """카드뉴스는 카드뉴스로, 기획안은 기획안 항목으로, 예결산안·증빙은 표로 — 요청한 종류·형식이 아니면 거절"""
+    from kgb.agent.tools import requested_kinds, structure_problem
+    assert requested_kinds({"text": "기획안 만들어 줘"}) == ["기획안"]
+    assert requested_kinds({"text": "집행 메뉴얼 써 줘"}) == ["집행 매뉴얼"]
+    assert requested_kinds({"text": "3분기 예결산안 작성해 주세요"}) == ["예결산안"]
+    assert requested_kinds({"text": "영수증 증빙 정리해 줘"}) == ["증빙 정리표"]
+    assert requested_kinds({"text": "결과보고서 만들어 줘"}) == ["결과보고서"]
+    assert requested_kinds({"text": "만들어 줘"}, "수요 조사 홍보 포스터·카드뉴스 제작") == ["카드뉴스"]   # 문구가 없으면 업무 제목
+    assert requested_kinds({"text": "만들어 줘"}, "견적 받기") == []
+    assert "3~10장" in structure_problem("카드뉴스", "", CARDS[:2])
+    assert structure_problem("카드뉴스", "", CARDS) is None
+    plan = "## 목적\n가\n## 일시·장소\n나\n## 예산\n| 항목 | 금액 |\n## 역할 분담\n라"
+    assert structure_problem("기획안", plan, []) is None
+    assert "예산" in structure_problem("기획안", plan.replace("## 예산", "## 비용"), [])
+    manual = "## 사전 준비\n- 공지\n## 당일 진행 순서\n1. 개방\n## 역할 분담\n집행국\n## 비상 상황\n열쇠 분실"
+    assert structure_problem("집행 매뉴얼", manual, []) is None
+    assert "표" in structure_problem("예결산안", "## 수입\n없음\n## 지출\n없음\n## 합계\n0", [])
+    report = "## 개요\n가\n## 진행 결과\n나\n## 예산 집행\n| a | b |\n## 평가·개선점\n다"
+    assert structure_problem("결과보고서", report, []) is None
+
+
+def test_totals_of_source_amounts_are_not_invented_but_other_numbers_are():
+    from kgb.agent.tools import invented_numbers
+    allowed = {"350000", "120000", "80000", "12", "24", "2026"}
+    body = "| 간식 | 350,000 |\n| 현수막 | 120,000 |\n| 합계 | 470,000 |\n| 잔액 | 230,000 |"
+    assert invented_numbers(body, allowed) == []                                 # 합계·차는 계산값
+    assert invented_numbers(body + "\n| 기타 | 55,000 |", allowed) == ["55,000"]
+    assert invented_numbers("참가 150명", allowed) == ["150"]                    # 작은 수는 합으로 맞추지 않는다(12+24+… 금지)
 
 
 def test_rule_policy_says_plainly_it_cannot_write_a_draft():

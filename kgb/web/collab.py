@@ -359,8 +359,12 @@ def agent_context(db: Session, t: TaskRow) -> dict:
     items = checklists(db, [t.id]).get(t.id, [])
     notes = list(db.scalars(select(Activity).where(Activity.task_id == t.id, Activity.kind == "comment")
                             .order_by(Activity.id.desc()).limit(3)))
+    from .db import Deliverable
+    ds = db.scalars(select(Deliverable).where(Deliverable.task_id == t.id).order_by(Deliverable.id)).all()
+    labels = {"draft": "작성 중", "review": "검토 요청", "approved": "완료 확인"}
     return {"checklist": [{"text": c.text, "done": c.done} for c in items[:15]],
-            "notes": [a.text[:200] for a in reversed(notes)], "assignee": t.assignee or ""}
+            "notes": [a.text[:200] for a in reversed(notes)], "assignee": t.assignee or "",
+            "deliverables": [{"title": d.title, "kind": d.kind, "status": labels.get(d.status, d.status)} for d in ds[:8]]}
 
 
 def ago(dt: datetime | None, now: datetime | None = None) -> str:
