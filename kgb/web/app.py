@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from datetime import datetime
 from contextlib import asynccontextmanager
@@ -33,6 +34,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from kgb.agent.tools import wants_draft
 from kgb.groups import COMMON
 from kgb.ingest.parse import UnsupportedFormat
 
@@ -65,6 +67,10 @@ templates = Jinja2Templates(directory=HERE / "templates")
 templates.env.globals.update(TYPE_KO=TYPE_KO, ACTION_KO=ACTION_KO, COMMON=COMMON, UNASSIGNED=service.UNASSIGNED,
                              ACCEPT=",".join(sorted(service.ALLOWED)),
                              CONTACT_CATEGORIES=contacts_svc.CATEGORIES)
+# 화면 껍데기 파일(CSS·JS)의 내용 해시. 주소에 붙여(?v=…) 배포가 바뀌면 브라우저·서비스 워커가 옛 파일을 쓰지 않게 한다
+# (12-20: 캐시에 남은 옛 app.js 가 '만들어 달라기' 버튼 값을 빼먹어 제작 요청이 일반 질문으로 처리된 일이 있었다)
+ASSET_V = hashlib.sha1(b"".join((HERE / "static" / n).read_bytes() for n in ("app.js", "style.css"))).hexdigest()[:10]
+templates.env.globals["ASSET_V"] = ASSET_V
 templates.env.filters["masked"] = contacts_svc.masked
 templates.env.filters["ago"] = collab.ago
 templates.env.filters["norm"] = lambda x: " ".join((x or "").split())[:300]
@@ -692,7 +698,7 @@ def task_help(request: Request, tid: int, text: str = Form(""), mode: str = Form
     t = db.get(TaskRow, tid) or _404()
     text = text.strip()
     me = who(request, user)
-    make = mode == "make"
+    make = mode == "make" or wants_draft(text)
     if text or make:
         collab.log(db, me, "comment", f"@에이전트 {'만들어 줘: ' if make else ''}{text or t.title}", t.department, t.id)
     trig = {"type": "task", "task_id": f"T{t.id}", "text": text, "title": t.title, "department": t.department,

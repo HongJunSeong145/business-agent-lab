@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/static/icon-192.png">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v={{ ASSET_V }}">
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
 {% set path = request.url.path %}
@@ -48,6 +48,6 @@
   {% for href, label, short, on, icon in tabs %}<a href="{{ href }}" class="{{ 'on' if on }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{ '2' if on else '1.6' }}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ icon }}"/></svg>{{ short }}</a>{% endfor %}
 </nav>
 {% endif %}
-<script src="/static/app.js" defer></script>
+<script src="/static/app.js?v={{ ASSET_V }}" defer></script>
 </body>
 </html>

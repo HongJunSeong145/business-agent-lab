@@ -1436,3 +1436,28 @@ def test_make_without_claude_says_so_instead_of_inventing(client):
     r = client.post(f"/tasks/{tid}/help", data={"text": "", "mode": "make"}, follow_redirects=False)
     page = client.get(r.headers["location"].split("#")[0]).text
     assert "Claude 연결" in page and 'data-testid="draft"' not in page
+
+
+def test_a_written_make_request_is_a_make_request_even_from_the_ask_button(client):
+    """12-20 라이브: 캐시된 옛 app.js 가 버튼 값(mode=make)을 빼먹어 '직접 만들어주세요'가 일반 질문으로 처리됐다.
+    문구가 '만들어 줘'류면 어느 버튼으로 보내도 제작 요청이어야 한다. 묻는 말은 그대로 질문이다"""
+    login(client)
+    r = client.post("/tasks", data={"title": "설문 홍보 포스터 제작", "department": "홍보국"}, follow_redirects=False)
+    tid = int(r.headers["location"].rsplit("/", 1)[1])
+    r = client.post(f"/tasks/{tid}/help", data={"text": "지금 홍보국에서 해야하는 작업물, 직접 만들어주세요"},
+                    follow_redirects=False)
+    page = client.get(r.headers["location"].split("#")[0]).text
+    assert "만들어 줘: 지금 홍보국에서" in page and "Claude 연결" in page
+    r = client.post(f"/tasks/{tid}/help", data={"text": "포스터는 어떻게 만들어야 해?"}, follow_redirects=False)
+    page = client.get(r.headers["location"].split("#")[0]).text
+    assert "만들어 줘: 포스터는" not in page
+
+
+def test_css_and_js_addresses_change_with_their_content(client):
+    """옛 CSS·JS 가 캐시에 남지 않게: 주소에 내용 해시를 붙이고, 서비스 워커는 네트워크를 먼저 쓴다"""
+    from kgb.web.app import ASSET_V
+    login(client)
+    page = client.get("/").text
+    assert f"/static/app.js?v={ASSET_V}" in page and f"/static/style.css?v={ASSET_V}" in page
+    sw = client.get("/sw.js").text
+    assert "fetch(e.request).then" in sw and "caches.match(e.request).then((r) => r || fetch" not in sw

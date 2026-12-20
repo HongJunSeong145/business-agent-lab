@@ -468,6 +468,15 @@ def test_rule_policy_says_plainly_it_cannot_write_a_draft():
     assert st.final["type"] == "abstain" and "Claude 연결" in st.final["message"] and len(st.steps) == 1
 
 
+def test_make_requests_are_told_apart_from_questions():
+    from kgb.agent.tools import wants_draft
+    for t in ["지금 홍보국에서 해야하는 작업물, 직접 만들어주세요", "카드뉴스 문구 만들어 줘", "설문 선택지 짜 줘",
+              "공지문 작성해 주세요", "메일 써 줘", "포스터 제작해 주십시오"]:
+        assert wants_draft(t), t
+    for t in ["견적은 몇 곳 받아야 해?", "포스터는 어떻게 만들어야 해?", "누가 작성했어?", ""]:
+        assert not wants_draft(t), t
+
+
 def test_list_numbers_are_not_treated_as_invented_values():
     from kgb.agent.tools import invented_numbers
     body = "1. 개강총회\n10. 기타(직접 입력)\n문항 11) 자유 의견\n참가비 15,000원\n[확인 필요: 상금 25만원]"

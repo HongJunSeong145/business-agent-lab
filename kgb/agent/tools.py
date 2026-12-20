@@ -324,6 +324,16 @@ def is_make(trigger: dict) -> bool:
     return trigger.get("type") == "task" and trigger.get("mode") == "make"
 
 
+_MAKE_RE = re.compile(r"(만들어|작성해|써|짜|제작해)\s*(줘|주세요|주십시오|주실|줄래|달라|봐\s*줘)")
+
+
+def wants_draft(text: str) -> bool:
+    """요청 문구가 '만들어 줘'류인가 — '근거 묻기'를 눌렀어도 제작 요청으로 받는다.
+    입력: 사람이 쓴 요청 문구 / 출력: True 면 제작 요청.
+    '어떻게 만들어야 해?' 같은 질문은 제작 요청이 아니다(줘·주세요·달라 같은 부탁 말이 붙어야 함)"""
+    return bool(_MAKE_RE.search(text or ""))
+
+
 def source_numbers(ws: Workspace, state: RunState) -> set[str]:
     """초안에 써도 되는 숫자: 이번 작업에서 본 원문, 업무(제목·기한), 요청 문구, 오늘 날짜에 나온 숫자"""
     texts = [ws.chunk(cid).text for cid in state.seen if not cid.startswith("board:") and ws.chunk(cid)]
