@@ -348,6 +348,7 @@ def requested_kinds(trigger: dict, task_title: str = "") -> list[str]:
 def structure_problem(kind: str, body: str, cards: list[dict]) -> str | None:
     """종류에 맞는 형식인지: 카드뉴스는 3~10장, 문서는 필수 항목(제목 줄), 표 종류는 표. 문제 없으면 None"""
     if kind == "카드뉴스":
+        cards = norm_cards(cards)
         if not 3 <= len(cards) <= 10:
             return f"카드뉴스는 cards 에 3~10장을 장별로 나눠 담을 것 (지금 {len(cards)}장) — 장마다 제목과 2~5줄"
         if any(not (c.get("title") or "").strip() or not [l for l in c.get("lines") or [] if l.strip()] for c in cards):
@@ -362,10 +363,24 @@ def structure_problem(kind: str, body: str, cards: list[dict]) -> str | None:
     return None
 
 
+def norm_cards(raw) -> list[dict]:
+    """카드뉴스 장 → [{title, lines}]. 모델은 장마다 한 문자열('제목\\n줄\\n줄')로 보내고, 저장된 것은 이미 dict 다"""
+    out = []
+    for c in raw or []:
+        if isinstance(c, dict):
+            title, lines = (c.get("title") or "").strip(), [l.strip() for l in c.get("lines") or [] if l.strip()]
+        else:
+            parts = [l.strip() for l in str(c).splitlines() if l.strip()]
+            title, lines = (parts[0] if parts else ""), parts[1:]
+        title = re.sub(r"^#*\s*(?:\d+\s*장[.:)]?\s*)?", "", title).strip()
+        if title or lines:
+            out.append({"title": title, "lines": lines})
+    return out
+
+
 def card_text(cards: list[dict]) -> str:
     """카드뉴스 장들을 한 덩어리 글로 (숫자 검사·Word·복사용)"""
-    return "\n\n".join(f"## {i}장. {c.get('title', '').strip()}\n" + "\n".join(l for l in c.get("lines") or [] if l.strip())
-                       for i, c in enumerate(cards, 1))
+    return "\n\n".join(f"## {i}장. {c['title']}\n" + "\n".join(c["lines"]) for i, c in enumerate(norm_cards(cards), 1))
 
 
 def is_make(trigger: dict) -> bool:
@@ -422,7 +437,7 @@ def write_draft(ws: Workspace, state: RunState, title: str, kind: str, body: str
     """업무에 필요한 결과물(카드뉴스·기획안·집행 매뉴얼·예결산안·결과보고서 등)의 초안. 사람이 검토해 쓴다.
     카드뉴스는 slides(장별 제목·줄)로 받아 화면에서 카드로 보이고 이미지로 받는다"""
     cards = [evidence_card(ws, e["chunk_id"], e["quote"]) for e in evidence]
-    slides = [{"title": c["title"].strip(), "lines": [l.strip() for l in c["lines"] if l.strip()]} for c in slides or []]
+    slides = norm_cards(slides)
     if kind == "카드뉴스" and not body.strip():
         body = card_text(slides)
     state.final = {"type": "draft", "title": title.strip(), "kind": kind, "body": body.strip(), "evidence": cards,
@@ -509,10 +524,8 @@ TOOL_DEFS = [
           {"title": {"type": "string", "description": "결과물 제목"},
            "kind": {"type": "string", "enum": list(DRAFT_KINDS)},
            "body": {"type": "string", "description": "결과물 본문 전체 (마크다운, 항목은 ## 제목, 표는 | 로). 카드뉴스면 게시글 본문(캡션)"},
-           "cards": {"type": "array", "description": "카드뉴스일 때만 장별 내용, 다른 종류는 빈 목록",
-                     "items": {"type": "object", "additionalProperties": False, "required": ["title", "lines"],
-                               "properties": {"title": {"type": "string"},
-                                              "lines": {"type": "array", "items": {"type": "string"}}}}},
+           "cards": {"type": "array", "items": {"type": "string"},
+                     "description": "카드뉴스일 때만: 장마다 문자열 하나, 첫 줄이 그 장의 제목이고 다음 줄들이 본문. 다른 종류는 빈 목록"},
            "evidence": _EVID,
            "missing": {"type": "array", "items": {"type": "string"}, "description": "원문에 없어 [확인 필요]로 비운 것"}}),
     _tool("request_missing_info", "자료에 아직 없거나 정해지지 않아 답할 수 없을 때, 무엇이 필요한지 구체적으로 요청한다. 작업을 끝낸다.",

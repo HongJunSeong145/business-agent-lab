@@ -506,6 +506,44 @@ def test_totals_of_source_amounts_are_not_invented_but_other_numbers_are():
     assert invented_numbers("참가 150명", allowed) == ["150"]                    # 작은 수는 합으로 맞추지 않는다(12+24+… 금지)
 
 
+def test_cards_can_arrive_as_one_string_per_slide():
+    from kgb.agent.tools import norm_cards, structure_problem
+    raw = ["1장. 꿀잠 키트\n시험 기간 간식", "언제\n12월 9일(수)", "어디서\n데모관 1층 로비"]
+    assert norm_cards(raw)[0] == {"title": "꿀잠 키트", "lines": ["시험 기간 간식"]}
+    assert structure_problem("카드뉴스", "", raw) is None and "3~10장" in structure_problem("카드뉴스", "", raw[:2])
+
+
+def test_a_rejected_tool_schema_retries_without_strict_and_bad_args_are_not_run():
+    """12-20 라이브: 스키마를 바꾼 뒤 API 가 400(BadRequest) → 규칙 정책으로 떨어져 '키가 필요하다'는 답이 나갔다.
+    이제 한 번은 엄격 모드 없이 다시 묻고, 그때 인자가 빠진 호출은 실행하지 않고 되묻는다"""
+    ws, t, src, day = _make_ws()
+
+    class BadRequestError(Exception):
+        pass
+
+    class Picky(FakeClient):
+        def __init__(self, script):
+            super().__init__(script)
+            self.strict_seen = []
+
+        def _create(self, **kw):
+            strict = any(x.get("strict") for x in kw["tools"])
+            self.strict_seen.append(strict)
+            if strict:
+                raise BadRequestError("tools.7.custom: schema too complex")
+            return super()._create(**kw)
+
+    ev = [{"chunk_id": src[0], "quote": src[1]}]
+    client = Picky([("write_draft", {"title": "꿀잠 키트", "reason": "인자 빠짐"}),
+                    ("write_draft", {"title": "꿀잠 키트 카드뉴스", "kind": "카드뉴스", "body": "", "missing": [], "evidence": ev,
+                                     "cards": ["꿀잠 키트\n시험 기간 간식", "언제\n12월 9일(수)", "받는 법\n학생증 확인"], "reason": "다시"})])
+    pol = ClaudePolicy(client=client)
+    st = run_agent(ws, {"type": "task", "task_id": t.id, "text": "카드뉴스 만들어 줘", "mode": "make"}, pol)
+    assert client.strict_seen[:2] == [True, False] and "schema too complex" in pol.strict_error
+    assert [s["status"] for s in st.steps] == ["blocked", "ok"]
+    assert st.final["kind"] == "카드뉴스" and st.final["cards"][2] == {"title": "받는 법", "lines": ["학생증 확인"]}
+
+
 def test_rule_policy_says_plainly_it_cannot_write_a_draft():
     ws, t, _, _ = _make_ws()
     st = run_agent(ws, {"type": "task", "task_id": t.id, "text": "", "mode": "make"}, RulePolicy())

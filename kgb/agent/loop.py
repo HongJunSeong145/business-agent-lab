@@ -109,7 +109,14 @@ def run_agent(ws: Workspace, trigger: dict, policy, max_steps: int | None = None
             policy.feedback(d, {"blocked": err}, True)
             continue
         t0 = time.perf_counter()
-        res = RUNNERS[d.action](ws, state, d.args)
+        try:
+            res = RUNNERS[d.action](ws, state, d.args)
+        except (KeyError, TypeError, AttributeError) as e:     # 인자가 빠지거나 모양이 틀림 (엄격 모드가 꺼졌을 때) → 실행하지 않고 다시 묻는다
+            err = f"도구 인자가 스키마와 다름({type(e).__name__}: {e}) — 필요한 인자를 모두 채워 다시 호출할 것"
+            step.update(status="blocked", result=err, ms=0.0)
+            state.steps.append(step)
+            policy.feedback(d, {"blocked": err}, True)
+            continue
         step.update(status="ok", result=res.summary, ms=round((time.perf_counter() - t0) * 1000, 1))
         state.steps.append(step)
         policy.feedback(d, res.data, False)

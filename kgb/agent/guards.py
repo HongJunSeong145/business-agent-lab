@@ -99,7 +99,7 @@ def _check_draft(args: dict, state: RunState, ws: Workspace) -> str | None:
     prob = structure_problem(args["kind"], args.get("body") or "", args.get("cards") or [])
     if prob:
         return prob
-    bad = invented_numbers(args["body"] + "\n" + card_text(args.get("cards") or []), source_numbers(ws, state))
+    bad = invented_numbers((args.get("body") or "") + "\n" + card_text(args.get("cards") or []), source_numbers(ws, state))
     if bad:
         return (f"초안의 숫자 {', '.join(bad[:5])} 가 본 원문 어디에도 없음 — 원문에 있는 값만 쓰고, "
                 "모르는 금액·인원·날짜는 '[확인 필요: 무엇]'으로 비울 것")

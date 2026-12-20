@@ -91,19 +91,15 @@ class ClaudePolicy:
         self.messages: list[dict] = []
         self._pending: dict | None = None
         self.usage = {"input_tokens": 0, "output_tokens": 0, "calls": 0}
+        self.strict = True                 # 도구 인자를 스키마대로 강제. API 가 스키마를 거절(400)하면 한 번만 끄고 다시 묻는다
+        self.strict_error = ""
 
     def decide(self, ws: Workspace, state: RunState, observation: str) -> Decision:
         obs = {"type": "text", "text": mask(observation)}
         self.messages.append({"role": "user", "content": [self._pending, obs] if self._pending else [obs]})
         self._pending = None
         for _ in range(2):
-            resp = self.client.beta.messages.create(
-                model=self.model, max_tokens=16000, system=SYSTEM, tools=TOOL_DEFS, messages=self.messages,
-                tool_choice={"type": "auto", "disable_parallel_tool_use": True},
-                cache_control={"type": "ephemeral"},      # 같은 실행의 다음 스텝은 앞 대화를 캐시에서 읽는다
-                output_config={"effort": self.effort},
-                betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-            )
+            resp = self._create()
             self.usage["calls"] += 1
             self.usage["input_tokens"] += resp.usage.input_tokens
             self.usage["output_tokens"] += resp.usage.output_tokens
@@ -121,6 +117,24 @@ class ClaudePolicy:
                      else "도구 하나를 호출하세요. 끝내려면 recommend, write_draft(제작 요청일 때), request_missing_info, abstain 중 하나를 호출합니다.")
             self.messages.append({"role": "user", "content": nudge})
         return Decision("abstain", {"message": "에이전트가 행동을 고르지 못해 답하지 않습니다."}, "LLM 이 두 번 연속 도구를 고르지 않음")
+
+    def _create(self):
+        def call():
+            tools = TOOL_DEFS if self.strict else [{k: v for k, v in t.items() if k != "strict"} for t in TOOL_DEFS]
+            return self.client.beta.messages.create(
+                model=self.model, max_tokens=16000, system=SYSTEM, tools=tools, messages=self.messages,
+                tool_choice={"type": "auto", "disable_parallel_tool_use": True},
+                cache_control={"type": "ephemeral"},      # 같은 실행의 다음 스텝은 앞 대화를 캐시에서 읽는다
+                output_config={"effort": self.effort},
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+            )
+        try:
+            return call()
+        except Exception as e:                            # 12-20 라이브: 도구 스키마 변경 뒤 400 → 규칙 정책으로 떨어져 '키가 필요' 답이 나감
+            if not self.strict or type(e).__name__ != "BadRequestError":
+                raise
+            self.strict, self.strict_error = False, str(e)[:300]
+            return call()                                 # 인자는 guards 가 다시 검사하므로 엄격 모드 없이도 안전
 
     def feedback(self, decision: Decision, data: dict, is_error: bool) -> None:
         if decision.call_id:

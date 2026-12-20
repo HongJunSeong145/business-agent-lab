@@ -354,6 +354,9 @@ def run_and_save(db: Session, trigger: dict, user: str | None, policy=None) -> A
         policy = RulePolicy()
         st = run_agent(ws, trigger, policy)
         st.final["llm_error"] = f"Claude 연결 오류({type(e).__name__})로 규칙 기반으로 처리했습니다."
+        st.final["llm_error_detail"] = str(e)[:300]          # API 가 준 이유 (키 값은 들어 있지 않음) — 원인 확인용
+    if getattr(policy, "strict_error", ""):
+        st.final["llm_note"] = "도구 스키마 엄격 모드를 끄고 처리함: " + policy.strict_error
     if trigger["type"] == "upload":
         f = ws.files.get(trigger["file"])
         doc = db.scalar(select(Document).where(Document.filename == trigger["file"]))
